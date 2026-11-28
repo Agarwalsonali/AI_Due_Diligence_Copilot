@@ -7,10 +7,10 @@ describe("Authentication — registration", () => {
   });
 
   it("creates an account and starts a session", () => {
-    cy.get("#name").type("Ada Lovelace");
-    cy.get("#email").type("ada@example.com");
-    cy.get("#password").type("analytical-engine-1");
-    cy.get("#confirmPassword").type("analytical-engine-1");
+    cy.typeInto("#name", "Ada Lovelace");
+    cy.typeInto("#email", "ada@example.com");
+    cy.typeInto("#password", "analytical-engine-1");
+    cy.typeInto("#confirmPassword", "analytical-engine-1");
     cy.contains("button", "Create account").click();
 
     // The success toast is fired during the route transition and is not
@@ -20,10 +20,10 @@ describe("Authentication — registration", () => {
   });
 
   it("rejects mismatched passwords without calling the API", () => {
-    cy.get("#name").type("Ada Lovelace");
-    cy.get("#email").type("ada@example.com");
-    cy.get("#password").type("analytical-engine-1");
-    cy.get("#confirmPassword").type("analytical-engine-2");
+    cy.typeInto("#name", "Ada Lovelace");
+    cy.typeInto("#email", "ada@example.com");
+    cy.typeInto("#password", "analytical-engine-1");
+    cy.typeInto("#confirmPassword", "analytical-engine-2");
     cy.contains("button", "Create account").click();
 
     cy.contains("Passwords do not match");
@@ -31,10 +31,10 @@ describe("Authentication — registration", () => {
   });
 
   it("surfaces the duplicate-email error from the API", () => {
-    cy.get("#name").type("Test User");
-    cy.get("#email").type(TEST_CREDENTIALS.email);
-    cy.get("#password").type("another-password-1");
-    cy.get("#confirmPassword").type("another-password-1");
+    cy.typeInto("#name", "Test User");
+    cy.typeInto("#email", TEST_CREDENTIALS.email);
+    cy.typeInto("#password", "another-password-1");
+    cy.typeInto("#confirmPassword", "another-password-1");
     cy.contains("button", "Create account").click();
 
     cy.contains("A user with this email already exists");
@@ -51,10 +51,10 @@ describe("Authentication — registration", () => {
   it("accepts a password shorter than the advertised 8 characters (known defect)", () => {
     cy.intercept("POST", "**/api/auth/register").as("registerRequest");
 
-    cy.get("#name").type("Ada Lovelace");
-    cy.get("#email").type("ada@example.com");
-    cy.get("#password").type("short");
-    cy.get("#confirmPassword").type("short");
+    cy.typeInto("#name", "Ada Lovelace");
+    cy.typeInto("#email", "ada@example.com");
+    cy.typeInto("#password", "short");
+    cy.typeInto("#confirmPassword", "short");
     cy.contains("button", "Create account").click();
 
     cy.wait("@registerRequest");

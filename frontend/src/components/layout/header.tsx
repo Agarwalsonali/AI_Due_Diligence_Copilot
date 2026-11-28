@@ -10,7 +10,7 @@ const pageTitles: Record<string, string> = {
   dashboard: 'Dashboard',
   companies: 'Companies',
   documents: 'Documents',
-  chat: 'AI Research Chat',
+  chat: 'AI Research',
   compare: 'Company Comparison',
   reports: 'Reports',
   settings: 'Settings',

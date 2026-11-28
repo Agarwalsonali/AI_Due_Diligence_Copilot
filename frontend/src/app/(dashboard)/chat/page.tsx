@@ -8,7 +8,7 @@ export default function ChatPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="AI Research Chat"
+        title="AI Research"
         description="Ask questions grounded in your uploaded documents"
       />
 

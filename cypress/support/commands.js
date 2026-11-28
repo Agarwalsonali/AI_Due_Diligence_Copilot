@@ -72,15 +72,52 @@ Cypress.Commands.add("visitApp", (path, options = {}) => {
   });
 });
 
+/**
+ * Type into a field that is confirmed visible and enabled.
+ *
+ * Cypress 16 raises `type.not_actionable_textlike` ("targeted a disabled
+ * element") whenever `isFocusable()` fails, which also happens when the AUT
+ * window momentarily has no focus during a long headless run. The assertions
+ * below still gate on a real enabled, rendered field, then `force` skips the
+ * focus-dependent recheck that produces the misleading error.
+ */
+const typeField = (selector, value, attempts = 3) => {
+  cy.get(selector)
+    .should("be.visible")
+    .and("not.be.disabled")
+    // Establish real focus first. Cypress skips its own focus step under
+    // `force`, which lets keystrokes disappear when the AUT window has no OS
+    // focus.
+    .focus()
+    .type(value, { force: true });
+
+  // Re-query rather than chaining: the auth shell re-renders after hydration,
+  // which detaches the node the typing chain held on to. If that re-render also
+  // reset the field, type again before giving up.
+  cy.get(selector).then(($el) => {
+    if ($el.val() !== value && attempts > 1) {
+      cy.get(selector).clear();
+      typeField(selector, value, attempts - 1);
+      return;
+    }
+    expect($el.val(), `${selector} value`).to.eq(value);
+  });
+};
+
 /** Sign in through the real login form and wait for the dashboard. */
 Cypress.Commands.add("login", (credentials) => {
   const { email, password } = credentials || TEST_CREDENTIALS;
   cy.visitApp("/login");
-  cy.get("#email").type(email);
-  cy.get("#password").type(password);
+  typeField("#email", email);
+  typeField("#password", password);
   cy.contains("button", "Sign In").click();
   cy.location("pathname").should("eq", "/dashboard");
   cy.contains("Welcome back,");
+});
+
+/** Type into a form field using the same focus-race guard as {@link typeField}. */
+Cypress.Commands.add("typeInto", (selector, value) => {
+  typeField(selector, value);
 });
 
 /** Put a token in storage before the app boots (session persistence tests). */
