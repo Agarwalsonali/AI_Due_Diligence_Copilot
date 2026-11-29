@@ -1,203 +1,298 @@
 # AI Due Diligence Copilot
 
-AI-powered due diligence workspace for analyzing companies, financial documents, risks, opportunities, and business questions. The application combines a Next.js dashboard with a FastAPI backend, PostgreSQL for application data, and Qdrant for document-vector search.
+AI Due Diligence Copilot is a full-stack application for researching companies and analyzing uploaded financial documents. It combines a Next.js dashboard, a FastAPI API, PostgreSQL, Qdrant vector search, and RAG-based AI analysis.
 
-## Features
+## Highlights
 
-- User registration, login, JWT authentication, and protected dashboard access
-- Company management and multi-company comparison
-- Upload and process financial documents, including PDF and DOCX files
-- Financial metric extraction, ratios, trends, CAGR, and financial-health assessment
-- Risk, opportunity, and executive-summary analysis
-- Retrieval-augmented chat with hybrid BM25/vector retrieval, reranking, and source citations
-- Report generation and download
-- Persistent document uploads and vector indexes
+- Register and authenticate users with JWT bearer tokens
+- Create and manage company profiles
+- Upload PDF, DOCX, and other supported documents
+- Extract financial metrics and calculate ratios, trends, CAGR, and financial health
+- Generate risk, opportunity, and executive-summary analysis
+- Compare companies side by side
+- Chat with uploaded documents using hybrid BM25 and vector retrieval
+- Cite source documents in analysis responses
+- Generate and download PDF reports
+- Persist uploaded files and analysis data across restarts
 
-## Architecture
+## Stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js 14, React 18, TypeScript, Tailwind CSS, Radix UI, Recharts |
+| Backend | Python 3.12, FastAPI, SQLAlchemy 2, Pydantic, Uvicorn |
+| Database | PostgreSQL 16 |
+| Vector store | Qdrant |
+| Embeddings | Local `all-MiniLM-L6-v2` model or OpenAI-compatible embeddings |
+| LLM | Google Gemini or OpenAI-compatible API |
+| Documents | PyMuPDF, python-docx |
+| Reports | fpdf2 |
+| End-to-end tests | Cypress |
+
+## Application Architecture
 
 ```text
-Next.js frontend (port 3000)
-          |
-          v
-FastAPI backend (port 8000) ---- PostgreSQL (host port 55432)
-          |
-          +--------------------- Qdrant (port 6333)
+Browser
+  |
+  | http://localhost:3407
+  v
+Next.js frontend
+  |
+  | http://localhost:8000
+  v
+FastAPI backend
+  |                         |
+  | PostgreSQL              | Qdrant
+  v                         v
+localhost:55432        localhost:16333
 ```
 
-### Main technologies
-
-- **Frontend:** Next.js 14, React 18, TypeScript, Tailwind CSS, Radix UI, Recharts
-- **Backend:** Python 3.12, FastAPI, SQLAlchemy, Pydantic, Uvicorn
-- **Storage:** PostgreSQL 16 and Qdrant
-- **AI/RAG:** OpenAI-compatible chat and embedding APIs, BM25, vector retrieval, lexical reranking
-- **Documents:** PyMuPDF and python-docx
-- **Reports:** fpdf2
+Docker Compose provides the application and its infrastructure. PostgreSQL, Qdrant, uploaded files, and downloaded Hugging Face models are persisted in Docker volumes or bind mounts.
 
 ## Prerequisites
 
-- Docker Desktop with Docker Compose
-- A Google Gemini API key (free tier available)
+Choose one of the following setup methods.
 
-For non-Docker development, install Python 3.12+, Node.js 20+, PostgreSQL, and Qdrant separately.
+### Docker setup
+
+- Docker Desktop
+- Docker Compose
+- A Gemini API key, or an OpenAI-compatible API key
+
+### Local setup
+
+- Python 3.12 or newer
+- Node.js 20 or newer
+- PostgreSQL 16 or newer
+- A running Qdrant instance
+- A Gemini API key or OpenAI-compatible API key
 
 ## Configuration
 
-The repository includes `.env.example`. Create or update a root `.env` file before starting the backend:
+Copy the example environment file:
 
-### Getting a Gemini API Key
+```powershell
+Copy-Item .env.example .env
+```
 
-1. Go to [Google AI Studio](https://makersuite.google.com/app/apikey)
-2. Sign in with your Google account
-3. Click "Create API Key"
-4. Copy your API key
+PowerShell 7, Command Prompt, and Bash users can also use:
 
-The Gemini API free tier provides generous limits suitable for development and demonstration purposes.
+```bash
+cp .env.example .env
+```
 
-### Environment Variables
+Then set at least `GEMINI_API_KEY` or `LLM_API_KEY`, and replace `JWT_SECRET` with a long random value.
+
+### Database and Qdrant
 
 ```env
-# Database
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=postgres
 POSTGRES_DB=due_diligence
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/due_diligence
 
-# Qdrant
 QDRANT_URL=http://qdrant:6333
 QDRANT_COLLECTION=documents
+```
 
-# LLM Provider Configuration
+Inside Docker, keep the `postgres` and `qdrant` hostnames above. The backend automatically rewrites them to `localhost` when it is run outside Docker.
+
+For local services behind the Compose host ports, use:
+
+```env
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:55432/due_diligence
+QDRANT_URL=http://localhost:16333
+```
+
+### LLM provider
+
+Gemini:
+
+```env
 LLM_PROVIDER=gemini
-
-# Gemini Configuration (Default Provider)
-GEMINI_API_KEY=your-gemini-api-key-here
+GEMINI_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-2.5-flash
+```
 
-# OpenAI Configuration (Optional - for backward compatibility)
-LLM_API_KEY=
+OpenAI or an OpenAI-compatible provider:
+
+```env
+LLM_PROVIDER=openai
+LLM_API_KEY=your-api-key
 LLM_BASE_URL=https://api.openai.com/v1
 LLM_MODEL=gpt-4o-mini
+```
 
-# Embeddings (still uses OpenAI-compatible endpoint)
+### Embeddings
+
+Local embeddings are the default and do not require an API key:
+
+```env
+EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL=all-MiniLM-L6-v2
+```
+
+To use OpenAI embeddings:
+
+```env
+EMBEDDING_PROVIDER=openai
+LLM_API_KEY=your-openai-api-key
 EMBEDDING_MODEL=text-embedding-3-small
 EMBEDDING_DIMENSIONS=1536
+```
 
-# Auth
+Changing the embedding provider or dimensions may require recreating or reprocessing the Qdrant collection.
+
+### Authentication and application
+
+```env
 JWT_SECRET=replace-with-a-long-random-secret
 JWT_ALGORITHM=HS256
 JWT_EXPIRATION_MINUTES=1440
 
-# App
 CORS_ORIGINS=http://localhost:3000
 UPLOAD_DIR=data/uploads
 MAX_FILE_SIZE_MB=50
 ```
 
-### LLM Provider Options
-
-The application supports multiple LLM providers through a provider abstraction layer:
-
-- **gemini** (default): Uses Google Gemini API with free tier support
-- **openai**: Uses OpenAI API (requires OpenAI API key and credits)
-
-To switch providers, set `LLM_PROVIDER=gemini` or `LLM_PROVIDER=openai` in your `.env` file.
-
-### Free Tier Limits
-
-When using the Gemini free tier, the application will gracefully handle rate limits and quota exhaustion. If you encounter usage limits:
-
-1. Wait a few minutes and try again
-2. Consider upgrading to a paid Gemini plan for higher limits
-3. Switch to OpenAI provider if you have OpenAI credits
-
-The application will display a clear message when limits are reached and will not retry indefinitely.
-
+`CORS_ORIGINS` is defined by the settings model, although the current FastAPI middleware allows configured development origins and wildcard matching. Do not expose JWT secrets or API keys in source control.
 
 ## Run with Docker Compose
 
-From the project root:
+Create `.env`, then start all services from the project root:
 
 ```bash
 docker compose up --build
 ```
 
-Open the application at [http://localhost:3000](http://localhost:3000).
+Open the application:
 
-The backend API is available at [http://localhost:8000](http://localhost:8000), with interactive OpenAPI documentation at [http://localhost:8000/docs](http://localhost:8000/docs). Check service health at [http://localhost:8000/api/health](http://localhost:8000/api/health).
+- **Application:** http://localhost:3407
+- **Backend:** http://localhost:8000
+- **API documentation:** http://localhost:8000/docs
+- **Health check:** http://localhost:8000/api/health
+- **PostgreSQL:** localhost:55432
+- **Qdrant HTTP:** localhost:16333
+- **Qdrant gRPC:** localhost:16334
 
-To stop the services:
+Stop the application:
 
 ```bash
 docker compose down
 ```
 
-To stop the services and remove persisted PostgreSQL/Qdrant volumes:
+Stop the application and delete its PostgreSQL and Qdrant volumes:
 
 ```bash
 docker compose down -v
 ```
 
-Uploaded documents are stored under `data/uploads`. PostgreSQL and Qdrant data are persisted in Docker volumes.
+## Run locally
 
-## API overview
+### 1. Start PostgreSQL and Qdrant
 
-All application routes are prefixed with `/api`:
-
-- `/api/auth` — register, login, current user, and logout
-- `/api/companies` — create, list, view, delete, and analyze companies
-- `/api/documents` — upload, list, view, and delete documents
-- `/api/chat` — ask questions and manage chat sessions
-- `/api/analysis` — financials, health, risks, opportunities, summaries, comparisons, and regeneration
-- `/api/reports` — generate, view, and download reports
-- `/api/health` — service health check
-
-Most application endpoints require a valid authenticated session.
-
-## Local development
-
-### Backend
-
-Create a virtual environment, install dependencies from `backend/requirements.txt`, set the environment variables above, and run the FastAPI server from the `backend` directory:
+Start the infrastructure with Docker even if you run the application code locally:
 
 ```bash
-python -m venv .venv
-# Windows PowerShell
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+docker compose up -d postgres qdrant
 ```
 
-For local services, update `DATABASE_URL` and `QDRANT_URL` to point to your local PostgreSQL and Qdrant instances rather than the Compose service names.
+Use the local database and Qdrant URLs shown in the Configuration section.
 
-### Frontend
+### 2. Start the backend
 
-From the `frontend` directory:
+```powershell
+cd backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+macOS or Linux:
 
 ```bash
+cd backend
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Run backend commands from the `backend` directory so Pydantic settings and Python imports resolve the application correctly.
+
+### 3. Start the frontend
+
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-The frontend defaults to `http://localhost:8000` for the backend. Override it when needed with `NEXT_PUBLIC_API_URL`.
+Open http://localhost:3000. The frontend API origin defaults to `http://localhost:8000` through `frontend/.env.local`.
+
+## API Overview
+
+All application routes are under `/api`.
+
+| Route group | Purpose |
+| --- | --- |
+| `/api/auth` | Register, log in, read the current user, and log out |
+| `/api/companies` | Create, list, retrieve, delete, and analyze companies |
+| `/api/documents` | Upload, list, retrieve, and delete documents |
+| `/api/chat` | Create sessions and ask document-aware questions |
+| `/api/analysis` | Financial health, risks, opportunities, summaries, and comparisons |
+| `/api/reports` | Generate, retrieve, and download reports |
+| `/api/health` | Check backend availability |
+
+Most company, document, chat, analysis, and report operations require an authenticated JWT.
 
 ## Testing
 
-Run the backend tests from the `backend` directory:
+### Backend
+
+Run the Python tests from the `backend` directory:
 
 ```bash
 python -m pytest -v
 ```
 
-The test suites cover financial calculations and analysis as well as BM25 search, hybrid retrieval, reranking, context construction, source citations, and related RAG behavior.
+The suite covers financial calculations, RAG retrieval and reranking, report generation, and related backend behavior.
 
-For the frontend:
+### Frontend
+
+Run lint and production build checks from the `frontend` directory:
 
 ```bash
 npm run lint
 npm run build
 ```
 
-## Project structure
+### Cypress
+
+Install dependencies at the repository root:
+
+```bash
+npm install
+```
+
+Start the application locally or with Docker, then run all end-to-end specs:
+
+```bash
+npm run cy:run
+```
+
+Open the Cypress runner:
+
+```bash
+npm run cy:open
+```
+
+For Compose, set `CYPRESS_BASE_URL=http://localhost:3407` when running Cypress from the host.
+
+## Project Structure
 
 ```text
 backend/
@@ -205,13 +300,49 @@ backend/
     analysis/       Financial health, risk, opportunity, and summary logic
     api/            FastAPI route handlers
     database/       SQLAlchemy models, schemas, and database setup
-    financial/      Metric extraction, ratios, and trend analysis
-    rag/            Parsing, chunking, embeddings, retrieval, reranking, and generation
-    services/       Company, document, and report services
-  tests/            Backend unit tests
+    financial/      Extraction, ratios, and trend analysis
+    rag/            Parsing, chunking, retrieval, reranking, and generation
+    services/       Company, document, report, embedding, and LLM services
+  tests/            Backend pytest suites
 frontend/
-  src/app/          Next.js pages and layouts
-  src/components/   Reusable dashboard, chat, analysis, and UI components
-data/uploads/       Uploaded document storage
+  src/
+    app/            Next.js pages and layouts
+    components/     Dashboard, chat, company, document, financial, and UI components
+    contexts/       Authentication and application context
+    lib/            Frontend utilities
+    types/          Shared TypeScript types
+cypress/
+  e2e/              Authentication, dashboard, and feature test suites
+  fixtures/         Test data
+data/
+  uploads/          Persisted uploaded documents
 ```
 
+## Troubleshooting
+
+### The frontend cannot reach the backend
+
+- For Docker, open http://localhost:3407 and confirm the backend is reachable at http://localhost:8000/api/health.
+- For local development, confirm `frontend/.env.local` contains `NEXT_PUBLIC_API_URL=http://localhost:8000`.
+- Restart the frontend after changing `NEXT_PUBLIC_API_URL`; Next.js inlines this value at build time.
+
+### PostgreSQL or Qdrant fails to start
+
+Run `docker compose ps` and inspect logs:
+
+```bash
+docker compose logs postgres qdrant backend
+```
+
+If a host port conflicts with another process, stop the conflicting service or update the host ports in `docker-compose.yml`.
+
+### LLM requests fail
+
+- Confirm `LLM_PROVIDER` matches the configured credentials.
+- Confirm `GEMINI_API_KEY` or `LLM_API_KEY` is set.
+- For Gemini, verify the key and model are available for the configured account.
+- For an OpenAI-compatible endpoint, verify `LLM_BASE_URL` is reachable.
+
+### Qdrant or first document upload is slow
+
+The first local embedding request may download the configured Hugging Face model. Docker pre-downloads `all-MiniLM-L6-v2` during the backend image build and caches it in the `hf_cache` volume.
