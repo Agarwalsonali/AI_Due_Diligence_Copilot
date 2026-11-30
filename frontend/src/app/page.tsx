@@ -142,7 +142,7 @@ export default function LandingPage() {
                 AI-powered due diligence workspace
               </div>
               <h1 className="landing-reveal landing-reveal-delay-2 text-4xl sm:text-5xl font-semibold tracking-tight">
-                Turn annual reports into <span className="text-primary">answers</span>
+                Turn annual reports into <span className="landing-hero-highlight text-primary">answers</span>
               </h1>
               <p className="landing-reveal landing-reveal-delay-3 mt-4 text-base sm:text-lg text-muted-foreground max-w-xl mx-auto lg:mx-0">
                 DD Copilot reads your filings, builds company profiles and answers every

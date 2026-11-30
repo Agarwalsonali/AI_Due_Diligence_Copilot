@@ -171,6 +171,17 @@
 .landing-reveal-delay-3 { animation-delay: 180ms; }
 .landing-reveal-delay-4 { animation-delay: 240ms; }
 
+.landing-hero-highlight {
+  background-image: linear-gradient(transparent 68%, hsl(var(--primary) / 0.16) 68%);
+  background-repeat: no-repeat;
+  background-size: 0 100%;
+  animation: landing-highlight 0.7s 550ms ease-out forwards;
+}
+
+@keyframes landing-highlight {
+  to { background-size: 100% 100%; }
+}
+
 /* The product mock arrives just after the headline it illustrates. */
 .landing-product-preview {
   animation: landing-reveal 0.6s 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -209,6 +220,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .landing-reveal,
+  .landing-hero-highlight,
   .landing-product-preview,
   .landing-chart span,
   .animate-fade-in,
@@ -216,5 +228,9 @@
     animation: none;
     opacity: 1;
     transform: none;
+  }
+
+  .landing-hero-highlight {
+    background-size: 100% 100%;
   }
 }
