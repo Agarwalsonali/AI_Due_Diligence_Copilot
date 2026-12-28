@@ -46,5 +46,20 @@ async def delete_company(company_id: int, user_id: int, db: AsyncSession):
         raise HTTPException(status_code=404, detail="Company not found.")
     if company.created_by != user_id:
         raise HTTPException(status_code=403, detail="Access denied.")
+
+    documents_result = await db.execute(
+        select(Document).where(Document.company_id == company_id)
+    )
+    documents = documents_result.scalars().all()
+    if documents:
+        from app.rag.vector_store import get_vector_store
+        from app.services.storage import get_document_storage
+
+        vector_store = get_vector_store()
+        storage = get_document_storage()
+        for document in documents:
+            vector_store.delete_by_document(document.id)
+            await storage.delete(document.file_path)
+
     await db.delete(company)
     await db.commit()

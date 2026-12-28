@@ -6,7 +6,7 @@ from .base import BaseEmbeddingProvider
 
 logger = get_logger("embedding_factory")
 
-# Cached singleton — loading a sentence-transformers model is expensive (~seconds)
+# Cached singleton — loading the local ONNX model is expensive and uses memory.
 # and must not happen on every request.
 _embedding_provider: BaseEmbeddingProvider | None = None
 
@@ -47,7 +47,7 @@ def get_embedding_provider() -> BaseEmbeddingProvider:
         dimensions = getattr(settings, "EMBEDDING_DIMENSIONS", 1536)
         if model in ("all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2"):
             raise ValueError(
-                f"EMBEDDING_MODEL '{model}' is a local sentence-transformers model and "
+                f"EMBEDDING_MODEL '{model}' is a local FastEmbed model and "
                 "cannot be used with EMBEDDING_PROVIDER=openai. Set EMBEDDING_MODEL to an "
                 "OpenAI embedding model such as 'text-embedding-3-small'."
             )

@@ -30,13 +30,15 @@ services:
       context: ./backend
     env_file:
       - .env
+    environment:
+      CORS_ORIGINS: http://localhost:3000,http://localhost:3407
+      MODEL_CACHE_DIR: /app/models/fastembed
+    user: "0:0"
     ports:
       - "8000:8000"
     volumes:
       - ./data/uploads:/app/data/uploads
-      - hf_cache:/app/models/hf
-    environment:
-      - HF_HOME=/app/models/hf
+      - hf_cache:/app/models/fastembed
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,7 +49,7 @@ services:
     build:
       context: ./frontend
       args:
-        - NEXT_PUBLIC_API_URL=http://localhost:8000
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       # Windows reserves host port ranges for Hyper-V/WinNAT (includes 3000 after
       # some reboots), so expose the frontend on a host port outside those ranges.

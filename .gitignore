@@ -1,6 +1,8 @@
 __pycache__
 *.pyc
 .env
+.env.*
+!.env.example
 .venv
 venv
 node_modules
@@ -9,6 +11,10 @@ dist
 *.egg-info
 data/uploads/*
 !data/uploads/.gitkeep
+models/
+.cache/
+fastembed_cache/
+.tmp_token.txt
 *.log
 .DS_Store
 .idea
@@ -19,5 +25,3 @@ data/uploads/*
 cypress/videos/
 cypress/screenshots/
 cypress/downloads/
-
-.env.*

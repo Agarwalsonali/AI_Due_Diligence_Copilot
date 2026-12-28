@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.database.database import get_db
-from app.database.models import User, ChatSession, ChatMessage, Company
+from app.database.models import User, ChatSession, ChatMessage, Company, Document
 from app.database.schemas import (
     ChatRequest, ChatResponse, SourceCitation,
     ChatSessionResponse, ChatMessageResponse,
@@ -52,10 +52,26 @@ async def chat(
         )
 
     # --- Validate company/document access ---
+    if request.document_id is not None:
+        document = await db.get(Document, request.document_id)
+        if not document or document.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        if request.company_id is not None and request.company_id != document.company_id:
+            raise HTTPException(status_code=400, detail="Document does not belong to the selected company.")
+        request.company_id = document.company_id
+
     if request.company_id:
         company = await db.get(Company, request.company_id)
         if not company or company.created_by != user.id:
             raise HTTPException(status_code=403, detail="Access denied to this company.")
+
+    user_document_ids = None
+    if request.document_id is None:
+        documents_query = select(Document.id).where(Document.user_id == user.id)
+        if request.company_id is not None:
+            documents_query = documents_query.where(Document.company_id == request.company_id)
+        document_result = await db.execute(documents_query)
+        user_document_ids = list(document_result.scalars().all())
 
     # --- Session management ---
     if request.session_id:
@@ -108,6 +124,7 @@ async def chat(
             db=db,
             company_id=request.company_id,
             document_id=request.document_id,
+            document_ids=user_document_ids,
             conversation_history=conversation_history,
             company_name=company_name,
         )

@@ -1,0 +1,12 @@
+.env
+.env.*
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.cache
+models
+data/uploads
+tests
+test_nvidia_report.pdf

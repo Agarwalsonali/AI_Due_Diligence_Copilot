@@ -49,6 +49,7 @@ async def retrieve_for_question(
     db: AsyncSession,
     company_id: Optional[int] = None,
     document_id: Optional[int] = None,
+    document_ids: Optional[List[int]] = None,
     conversation_history: Optional[List[Dict[str, str]]] = None,
     company_name: Optional[str] = None,
     top_k: int = 20,
@@ -69,6 +70,14 @@ async def retrieve_for_question(
     Returns:
         RetrievalResult with chunks, sources, confidence, and sufficiency flag.
     """
+    if document_ids is not None and not document_ids:
+        return RetrievalResult(
+            chunks=[],
+            sources=[],
+            confidence=0.0,
+            sufficient=False,
+        )
+
     # 1. Query rewriting for follow-up questions
     rewritten = await rewrite_query(
         current_question=question,
@@ -86,6 +95,7 @@ async def retrieve_for_question(
         db=db,
         company_id=company_id,
         document_id=document_id,
+        document_ids=document_ids,
         top_k=top_k,
     )
 

@@ -63,7 +63,7 @@ async def list_company_documents(
 
     stmt = (
         select(Document)
-        .where(Document.company_id == id)
+        .where(Document.company_id == id, Document.user_id == user.id)
         .order_by(Document.created_at.desc())
     )
     result = await db.execute(stmt)

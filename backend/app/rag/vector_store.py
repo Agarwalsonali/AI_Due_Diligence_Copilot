@@ -1,7 +1,7 @@
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance, VectorParams, PointStruct,
-    Filter, FieldCondition, MatchValue,
+    Filter, FieldCondition, MatchValue, MatchAny,
     FilterSelector,
 )
 from app.core.config import get_settings
@@ -13,7 +13,12 @@ logger = get_logger("vector_store")
 
 class VectorStore:
     def __init__(self, url: str, collection_name: str, vector_size: int):
-        self.client = QdrantClient(url=url)
+        settings = get_settings()
+        self.client = QdrantClient(
+            url=url,
+            api_key=settings.QDRANT_API_KEY or None,
+            timeout=10,
+        )
         self.collection_name = collection_name
         self.vector_size = vector_size
         self.ensure_collection()
@@ -39,22 +44,19 @@ class VectorStore:
                 current_size = collection_info.config.params.vectors.size
                 
                 if current_size != self.vector_size:
-                    logger.warning(
+                    logger.error(
                         "dimension_mismatch",
                         collection=self.collection_name,
                         current_size=current_size,
                         new_size=self.vector_size,
-                        action="recreating_collection"
+                        action="preserving_collection_and_failing"
                     )
-                    # Recreate collection with new dimension
-                    self.client.delete_collection(self.collection_name)
-                    self.client.create_collection(
-                        collection_name=self.collection_name,
-                        vectors_config=VectorParams(size=self.vector_size, distance=Distance.COSINE),
+                    raise ValueError(
+                        f"Qdrant collection '{self.collection_name}' has vectors of dimension "
+                        f"{current_size}, but the configured embedding model produces "
+                        f"{self.vector_size}. The collection was not modified; configure a "
+                        "new collection and reprocess documents to reindex safely."
                     )
-                    self.client.create_payload_index(self.collection_name, "company_id", "integer")
-                    self.client.create_payload_index(self.collection_name, "document_id", "integer")
-                    logger.info("collection_recreated", collection=self.collection_name, vector_size=self.vector_size)
                 else:
                     logger.info("collection_exists", collection=self.collection_name, vector_size=current_size)
         except Exception as e:
@@ -79,6 +81,7 @@ class VectorStore:
         query_vector: List[float],
         company_id: Optional[int] = None,
         document_id: Optional[int] = None,
+        document_ids: Optional[List[int]] = None,
         limit: int = 20,
     ) -> List[Dict[str, Any]]:
         """Search Qdrant with optional metadata filters."""
@@ -87,6 +90,8 @@ class VectorStore:
             conditions.append(FieldCondition(key="company_id", match=MatchValue(value=company_id)))
         if document_id is not None:
             conditions.append(FieldCondition(key="document_id", match=MatchValue(value=document_id)))
+        if document_ids is not None:
+            conditions.append(FieldCondition(key="document_id", match=MatchAny(any=document_ids)))
 
         query_filter = Filter(must=conditions) if conditions else None
 

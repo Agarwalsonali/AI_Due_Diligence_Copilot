@@ -23,7 +23,7 @@ AI Due Diligence Copilot is a full-stack application for researching companies a
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2, Pydantic, Uvicorn |
 | Database | PostgreSQL 16 |
 | Vector store | Qdrant |
-| Embeddings | Local `all-MiniLM-L6-v2` model or OpenAI-compatible embeddings |
+| Embeddings | Local FastEmbed/ONNX `all-MiniLM-L6-v2` model (384 dimensions) or OpenAI-compatible embeddings |
 | LLM | Google Gemini or OpenAI-compatible API |
 | Documents | PyMuPDF, python-docx |
 | Reports | fpdf2 |
@@ -47,7 +47,7 @@ FastAPI backend
 localhost:55432        localhost:16333
 ```
 
-Docker Compose provides the application and its infrastructure. PostgreSQL, Qdrant, uploaded files, and downloaded Hugging Face models are persisted in Docker volumes or bind mounts.
+Docker Compose provides the application and its infrastructure. PostgreSQL, Qdrant, uploaded files, and downloaded ONNX models are persisted in Docker volumes or bind mounts.
 
 ## Prerequisites
 
@@ -81,7 +81,7 @@ PowerShell 7, Command Prompt, and Bash users can also use:
 cp .env.example .env
 ```
 
-Then set at least `GEMINI_API_KEY` or `LLM_API_KEY`, and replace `JWT_SECRET` with a long random value.
+Then set at least `GEMINI_API_KEY` or `LLM_API_KEY`, and replace `JWT_SECRET` with a random value of at least 32 characters.
 
 ### Database and Qdrant
 
@@ -95,7 +95,7 @@ QDRANT_URL=http://qdrant:6333
 QDRANT_COLLECTION=documents
 ```
 
-Inside Docker, keep the `postgres` and `qdrant` hostnames above. The backend automatically rewrites them to `localhost` when it is run outside Docker.
+Inside Docker, keep the `postgres` and `qdrant` hostnames above.
 
 For local services behind the Compose host ports, use:
 
@@ -141,21 +141,21 @@ EMBEDDING_MODEL=text-embedding-3-small
 EMBEDDING_DIMENSIONS=1536
 ```
 
-Changing the embedding provider or dimensions may require recreating or reprocessing the Qdrant collection.
+Changing the embedding provider or dimensions requires a new Qdrant collection and document reprocessing. The existing collection is never deleted automatically.
 
 ### Authentication and application
 
 ```env
-JWT_SECRET=replace-with-a-long-random-secret
+JWT_SECRET=replace-with-at-least-32-random-characters
 JWT_ALGORITHM=HS256
 JWT_EXPIRATION_MINUTES=1440
 
-CORS_ORIGINS=http://localhost:3000
+CORS_ORIGINS=http://localhost:3000,http://localhost:3407
 UPLOAD_DIR=data/uploads
-MAX_FILE_SIZE_MB=50
+MAX_FILE_SIZE_MB=10
 ```
 
-`CORS_ORIGINS` is defined by the settings model, although the current FastAPI middleware allows configured development origins and wildcard matching. Do not expose JWT secrets or API keys in source control.
+`CORS_ORIGINS` is a comma-separated allowlist; wildcard origins are rejected. Never expose JWT secrets, API keys, or Supabase service-role credentials in source control.
 
 ## Run with Docker Compose
 
@@ -231,7 +231,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. The frontend API origin defaults to `http://localhost:8000` through `frontend/.env.local`.
+Open http://localhost:3000. Set `NEXT_PUBLIC_API_URL=http://localhost:8000` in `frontend/.env.local` for local frontend development.
 
 ## API Overview
 
@@ -246,6 +246,7 @@ All application routes are under `/api`.
 | `/api/analysis` | Financial health, risks, opportunities, summaries, and comparisons |
 | `/api/reports` | Generate, retrieve, and download reports |
 | `/api/health` | Check backend availability |
+| `/health` | Render health check (also verifies database connectivity) |
 
 Most company, document, chat, analysis, and report operations require an authenticated JWT.
 
@@ -292,6 +293,12 @@ npm run cy:open
 
 For Compose, set `CYPRESS_BASE_URL=http://localhost:3407` when running Cypress from the host.
 
+## Production deployment
+
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for the Vercel, Render, Neon, Qdrant Cloud, Supabase Storage, and Gemini configuration, including the complete environment-variable list and 512 MB memory guidance. `render.yaml` is a blueprint only; no service or external resource is created by this repository.
+
+Production uses FastEmbed's CPU/ONNX runtime rather than PyTorch, bounded embedding batches, small PostgreSQL connection pools, private Supabase document storage, explicit HTTPS CORS origins, and upload/authentication rate limits. A Qdrant dimension mismatch fails safely without deleting vectors; use a new collection and reprocess documents to migrate embeddings.
+
 ## Project Structure
 
 ```text
@@ -323,7 +330,7 @@ data/
 ### The frontend cannot reach the backend
 
 - For Docker, open http://localhost:3407 and confirm the backend is reachable at http://localhost:8000/api/health.
-- For local development, confirm `frontend/.env.local` contains `NEXT_PUBLIC_API_URL=http://localhost:8000`.
+- For local development, set `NEXT_PUBLIC_API_URL=http://localhost:8000` in `frontend/.env.local`.
 - Restart the frontend after changing `NEXT_PUBLIC_API_URL`; Next.js inlines this value at build time.
 
 ### PostgreSQL or Qdrant fails to start

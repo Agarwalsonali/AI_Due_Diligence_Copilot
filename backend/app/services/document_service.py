@@ -1,14 +1,14 @@
-import os
 import uuid
 import asyncio
 from datetime import date as date_type
 from fastapi import UploadFile, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.database.models import Document
+from app.database.models import Document, Company
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.rag.loader import process_document
+from app.services.storage import get_document_storage
 
 logger = get_logger("document_service")
 
@@ -31,6 +31,10 @@ async def upload_document(
     db: AsyncSession,
     db_session_factory,
 ) -> Document:
+    company = await db.get(Company, company_id)
+    if not company or company.created_by != user_id:
+        raise HTTPException(status_code=403, detail="Access denied to this company.")
+
     # --- Validate file extension ---
     if not file.filename or "." not in file.filename:
         raise HTTPException(status_code=400, detail="File must have a valid extension (pdf, docx, txt).")
@@ -46,27 +50,9 @@ async def upload_document(
         # Some clients send generic MIME types; log but don't reject if extension is valid
         logger.warning("unexpected_mime_type", got=file.content_type, filename=file.filename)
 
-    # --- Read and validate file size ---
-    content = await file.read()
-    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
-    if len(content) == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large. Maximum size is {settings.MAX_FILE_SIZE_MB}MB.",
-        )
-
-    # --- Store file safely ---
-    safe_filename = f"{uuid.uuid4()}.{ext}"
-    dir_path = os.path.join(settings.UPLOAD_DIR, str(company_id))
-    os.makedirs(dir_path, exist_ok=True)
-    file_path = os.path.join(dir_path, safe_filename)
-
-    with open(file_path, "wb") as f:
-        f.write(content)
-
-    logger.info("file_stored", file_path=file_path, size_bytes=len(content))
+    storage_key = f"{company_id}/{uuid.uuid4()}.{ext}"
+    file_path = await get_document_storage().save_upload(file, storage_key)
+    logger.info("file_stored", storage_backend=settings.STORAGE_BACKEND)
 
     # --- Parse filing_date ---
     parsed_filing_date = None
@@ -77,19 +63,24 @@ async def upload_document(
             pass  # Leave as None if invalid
 
     # --- Create DB record ---
-    doc = Document(
-        company_id=company_id,
-        user_id=user_id,
-        title=title,
-        file_name=file.filename,
-        file_path=file_path,
-        document_type=document_type,
-        filing_date=parsed_filing_date,
-        processing_status="uploaded",
-    )
-    db.add(doc)
-    await db.commit()
-    await db.refresh(doc)
+    try:
+        doc = Document(
+            company_id=company_id,
+            user_id=user_id,
+            title=title,
+            file_name=file.filename,
+            file_path=file_path,
+            document_type=document_type,
+            filing_date=parsed_filing_date,
+            processing_status="uploaded",
+        )
+        db.add(doc)
+        await db.commit()
+        await db.refresh(doc)
+    except Exception:
+        await db.rollback()
+        await get_document_storage().delete(file_path)
+        raise
 
     logger.info("document_created", document_id=doc.id, company_id=company_id, file_name=file.filename)
 
@@ -130,24 +121,11 @@ async def delete_document(document_id: int, user_id: int, db: AsyncSession):
     if doc.user_id != user_id:
         raise HTTPException(status_code=403, detail="Access denied.")
 
-    # 1. Remove vectors from Qdrant
-    try:
-        from app.rag.vector_store import get_vector_store
-        vector_store = get_vector_store()
-        vector_store.delete_by_document(document_id)
-        logger.info("qdrant_vectors_deleted", document_id=document_id)
-    except Exception as e:
-        logger.error("qdrant_delete_failed", document_id=document_id, error=str(e))
+    from app.rag.vector_store import get_vector_store
+    get_vector_store().delete_by_document(document_id)
+    await get_document_storage().delete(doc.file_path)
 
-    # 2. Remove stored file
-    try:
-        if doc.file_path and os.path.exists(doc.file_path):
-            os.remove(doc.file_path)
-            logger.info("file_removed", file_path=doc.file_path)
-    except Exception as e:
-        logger.error("file_remove_failed", file_path=doc.file_path, error=str(e))
-
-    # 3. Remove DB record (cascades to DocumentChunk via relationship)
+    # Remove the DB record only after external document and vector cleanup succeeds.
     await db.delete(doc)
     await db.commit()
     logger.info("document_deleted", document_id=document_id)

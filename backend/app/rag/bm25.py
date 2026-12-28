@@ -15,9 +15,10 @@ from app.core.logging import get_logger
 logger = get_logger("bm25")
 
 # Simple in-process cache
-_index_cache: Dict[int, Any] = {}
-_index_timestamps: Dict[int, float] = {}
+_index_cache: Dict[tuple, Any] = {}
+_index_timestamps: Dict[tuple, float] = {}
 _CACHE_TTL_SECONDS = 300  # 5 minutes
+_MAX_CACHED_INDEXES = 2
 
 
 class BM25Index:
@@ -85,22 +86,40 @@ async def build_bm25_index(
     db: AsyncSession,
     company_id: Optional[int] = None,
     document_id: Optional[int] = None,
+    document_ids: Optional[List[int]] = None,
 ) -> BM25Index:
     """Build a BM25 index from document chunks in the database."""
-    cache_key = hash((company_id, document_id))
+    cache_key = (company_id, tuple(document_ids) if document_ids is not None else None, document_id)
     now = time.time()
+
+    expired_keys = [
+        key for key, timestamp in _index_timestamps.items()
+        if now - timestamp >= _CACHE_TTL_SECONDS
+    ]
+    for key in expired_keys:
+        _index_cache.pop(key, None)
+        _index_timestamps.pop(key, None)
 
     # Check cache
     if cache_key in _index_cache and (now - _index_timestamps.get(cache_key, 0)) < _CACHE_TTL_SECONDS:
+        cached_index = _index_cache.pop(cache_key)
+        _index_cache[cache_key] = cached_index
+        _index_timestamps[cache_key] = now
         logger.info("bm25_cache_hit", cache_key=cache_key)
-        return _index_cache[cache_key]
+        return cached_index
 
     # Query chunks
-    stmt = select(DocumentChunk)
+    stmt = (
+        select(DocumentChunk)
+        .order_by(DocumentChunk.id.desc())
+        .limit(settings.BM25_MAX_CHUNKS)
+    )
     if company_id is not None:
         stmt = stmt.where(DocumentChunk.company_id == company_id)
     if document_id is not None:
         stmt = stmt.where(DocumentChunk.document_id == document_id)
+    if document_ids is not None:
+        stmt = stmt.where(DocumentChunk.document_id.in_(document_ids))
 
     result = await db.execute(stmt)
     chunks = list(result.scalars().all())
@@ -115,12 +134,18 @@ async def build_bm25_index(
     # Cache it
     _index_cache[cache_key] = index
     _index_timestamps[cache_key] = now
+    while len(_index_cache) > _MAX_CACHED_INDEXES:
+        oldest_key = next(iter(_index_cache))
+        _index_cache.pop(oldest_key, None)
+        _index_timestamps.pop(oldest_key, None)
 
     logger.info(
         "bm25_index_built",
         chunk_count=len(chunks),
         company_id=company_id,
         document_id=document_id,
+        document_ids=document_ids,
+        max_chunks=settings.BM25_MAX_CHUNKS,
     )
     return index
 

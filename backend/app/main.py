@@ -1,9 +1,15 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger, RequestIDMiddleware
-from app.database.database import init_db
+from app.core.rate_limit import limiter
+from app.core.upload_limits import UploadSizeLimitMiddleware
+from app.database.database import get_db, init_db
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 logger = get_logger("main")
 
@@ -15,14 +21,10 @@ async def lifespan(app: FastAPI):
     # Initialize DB
     await init_db()
     
-    # Ensure Qdrant collection exists with the dimension of the configured
-    # embedding provider (VectorStore.ensure_collection also self-heals on
-    # dimension change, so we keep this lightweight and consistent).
-    try:
-        from app.rag.vector_store import get_vector_store
-        get_vector_store()
-    except Exception as e:
-        logger.warning("qdrant_init_failed", error=str(e))
+    # Fail startup on vector configuration errors; collection dimension
+    # mismatches are intentionally non-destructive and require an explicit reindex.
+    from app.rag.vector_store import get_vector_store
+    get_vector_store()
 
     yield
 
@@ -33,17 +35,22 @@ app = FastAPI(
     lifespan=lifespan,
     redirect_slashes=True,
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Inner middleware first, CORS last (so it wraps everything)
 app.add_middleware(RequestIDMiddleware)
+app.add_middleware(
+    UploadSizeLimitMiddleware,
+    max_request_bytes=settings.MAX_FILE_SIZE_MB * 1024 * 1024 + 128 * 1024,
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[],
-    allow_origin_regex=r".*",
+    allow_origins=[origin.strip() for origin in settings.CORS_ORIGINS.split(",")],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
 # Register routers
@@ -61,8 +68,10 @@ app.include_router(chat_router)
 app.include_router(analysis_router)
 app.include_router(reports_router)
 
+@app.get("/health", tags=["Health"])
 @app.get("/api/health", tags=["Health"])
-async def health_check():
+async def health_check(db: AsyncSession = Depends(get_db)):
+    await db.execute(text("SELECT 1"))
     return {"status": "ok", "message": "Service is running"}
 
 @app.get("/.well-known/appspecific/com.chrome.devtools.json", include_in_schema=False)

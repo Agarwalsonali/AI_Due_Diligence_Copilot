@@ -1,9 +1,12 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Query
+from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from app.database.database import get_db, async_session_maker
 from app.database.models import User
 from app.core.security import get_current_user
+from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.database.schemas import DocumentResponse, DocumentUploadResponse
 from app.services.document_service import upload_document, get_documents, get_document, delete_document
 
@@ -11,7 +14,9 @@ router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 
 @router.post("/upload", response_model=DocumentUploadResponse)
+@limiter.limit(settings.UPLOAD_RATE_LIMIT)
 async def upload_document_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     company_id: int = Form(...),
     document_type: str = Form(...),

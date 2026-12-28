@@ -106,6 +106,7 @@ class HybridRetriever:
         db: AsyncSession,
         company_id: Optional[int] = None,
         document_id: Optional[int] = None,
+        document_ids: Optional[List[int]] = None,
         top_k: int = 20,
         vector_weight: float = VECTOR_WEIGHT,
         bm25_weight: float = BM25_WEIGHT,
@@ -118,6 +119,7 @@ class HybridRetriever:
             query_vector=query_vector,
             company_id=company_id,
             document_id=document_id,
+            document_ids=document_ids,
             limit=top_k,
         )
         # Tag results
@@ -132,7 +134,12 @@ class HybridRetriever:
         )
 
         # 2. BM25 keyword search
-        bm25_index = await build_bm25_index(db, company_id=company_id, document_id=document_id)
+        bm25_index = await build_bm25_index(
+            db,
+            company_id=company_id,
+            document_id=document_id,
+            document_ids=document_ids,
+        )
         bm25_results = bm25_index.search(query, top_k=top_k)
 
         logger.info(

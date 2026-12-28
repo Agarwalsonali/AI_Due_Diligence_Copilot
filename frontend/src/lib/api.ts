@@ -1,7 +1,7 @@
 import axios from "axios";
 import { notify } from "./notify";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 // Snake case to camelCase converter
 function toCamelCase(str: string): string {
@@ -24,7 +24,7 @@ function camelizeKeys(obj: any): any {
 }
 
 const api = axios.create({
-  baseURL: `${API_URL}/api`,
+  baseURL: API_URL ? `${API_URL.replace(/\/$/, "")}/api` : "/api",
   headers: { "Content-Type": "application/json" },
   timeout: 120000, // 2 min for analysis endpoints
 });
