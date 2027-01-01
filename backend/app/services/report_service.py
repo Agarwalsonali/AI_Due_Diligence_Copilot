@@ -13,9 +13,11 @@ says so explicitly instead of showing empty placeholder text.
 """
 import re
 import asyncio
+import traceback
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -274,14 +276,22 @@ def _extract_bullet_lines(markdown_text: str) -> List[str]:
 # ─── Evidence retrieval ───────────────────────────────────────────────────────
 
 async def _get_context(company_id: int, query: str, db: AsyncSession) -> List[Dict[str, Any]]:
-    """Retrieve + rerank chunks for a query; returns [] on any error."""
+    """Retrieve + rerank chunks; propagate infrastructure failures to the API."""
     try:
         retriever = HybridRetriever(get_vector_store(), get_embedding_service())
         chunks = await retriever.retrieve(query=query, db=db, company_id=company_id)
         return get_reranker().rerank(query, chunks)
-    except Exception as e:
-        logger.error("report_retrieval_error", company_id=company_id, error=str(e))
-        return []
+    except Exception as error:
+        logger.error(
+            "report_retrieval_error",
+            company_id=company_id,
+            error_type=type(error).__name__,
+            traceback="".join(traceback.format_tb(error.__traceback__)),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Document retrieval is temporarily unavailable.",
+        ) from error
 
 
 # ─── Report generation ────────────────────────────────────────────────────────

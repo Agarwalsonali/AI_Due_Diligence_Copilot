@@ -6,10 +6,12 @@ Operates on chunks stored in PostgreSQL. Supports:
 - Rebuild when index is stale
 """
 import time
+import re
 from typing import List, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.database.models import DocumentChunk
+from app.database.models import Document, DocumentChunk
+from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger("bm25")
@@ -24,9 +26,15 @@ _MAX_CACHED_INDEXES = 2
 class BM25Index:
     """A BM25 search index over document chunks."""
 
-    def __init__(self, chunks: List[DocumentChunk], tokenized_corpus: List[List[str]]):
+    def __init__(
+        self,
+        chunks: List[DocumentChunk],
+        tokenized_corpus: List[List[str]],
+        document_titles: Optional[Dict[int, str]] = None,
+    ):
         self.chunks = chunks
         self.tokenized_corpus = tokenized_corpus
+        self.document_titles = document_titles or {}
         self._bm25 = None
 
     def _get_bm25(self):
@@ -41,23 +49,31 @@ class BM25Index:
             return []
 
         bm25 = self._get_bm25()
-        query_tokens = query.lower().split()
+        query_tokens = _tokenize(query)
+        if not query_tokens:
+            return []
         scores = bm25.get_scores(query_tokens)
+        query_term_set = set(query_tokens)
 
-        # Pair chunks with scores and filter zero-score
+        # Keep actual term matches even when the corpus is too small for BM25
+        # to produce a positive IDF score.
         scored = [
             (chunk, float(score))
-            for chunk, score in zip(self.chunks, scores)
-            if score > 0
+            for chunk, tokens, score in zip(self.chunks, self.tokenized_corpus, scores)
+            if query_term_set.intersection(tokens)
         ]
         scored.sort(key=lambda x: x[1], reverse=True)
         scored = scored[:top_k]
 
         # Normalize scores to 0-1 range
         if scored:
-            max_score = scored[0][1]
-            if max_score > 0:
-                scored = [(c, s / max_score) for c, s in scored]
+            min_score = min(score for _, score in scored)
+            max_score = max(score for _, score in scored)
+            score_range = max_score - min_score
+            if score_range > 0:
+                scored = [(chunk, (score - min_score) / score_range) for chunk, score in scored]
+            else:
+                scored = [(chunk, 1.0) for chunk, _ in scored]
 
         return [
             {
@@ -65,6 +81,7 @@ class BM25Index:
                     "text": chunk.text,
                     "company_id": chunk.company_id,
                     "document_id": chunk.document_id,
+                    "document_title": self.document_titles.get(chunk.document_id, "Unknown Document"),
                     "page_number": chunk.page_number,
                     "section": chunk.section,
                     "chunk_index": chunk.chunk_index,
@@ -78,8 +95,8 @@ class BM25Index:
 
 
 def _tokenize(text: str) -> List[str]:
-    """Simple whitespace + lowercase tokenizer."""
-    return text.lower().split()
+    """Split text into lowercase alphanumeric tokens."""
+    return re.findall(r"\w+", text.lower())
 
 
 async def build_bm25_index(
@@ -110,7 +127,8 @@ async def build_bm25_index(
 
     # Query chunks
     stmt = (
-        select(DocumentChunk)
+        select(DocumentChunk, Document.title)
+        .join(Document, Document.id == DocumentChunk.document_id)
         .order_by(DocumentChunk.id.desc())
         .limit(settings.BM25_MAX_CHUNKS)
     )
@@ -122,14 +140,20 @@ async def build_bm25_index(
         stmt = stmt.where(DocumentChunk.document_id.in_(document_ids))
 
     result = await db.execute(stmt)
-    chunks = list(result.scalars().all())
+    rows = result.all()
+    chunks = [row[0] for row in rows]
 
     if not chunks:
         empty = BM25Index(chunks=[], tokenized_corpus=[])
         return empty
 
+    document_titles = {chunk.document_id: title for chunk, title in rows}
     tokenized_corpus = [_tokenize(chunk.text) for chunk in chunks]
-    index = BM25Index(chunks=chunks, tokenized_corpus=tokenized_corpus)
+    index = BM25Index(
+        chunks=chunks,
+        tokenized_corpus=tokenized_corpus,
+        document_titles=document_titles,
+    )
 
     # Cache it
     _index_cache[cache_key] = index

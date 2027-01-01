@@ -151,6 +151,48 @@ class TestBM25Index:
         top_text = results[0]["payload"]["text"].lower()
         assert "debt" in top_text or "ratio" in top_text
 
+    def test_query_tokenization_matches_document_tokenization(self):
+        from app.rag.bm25 import BM25Index
+
+        chunks = [
+            make_db_chunk("Apple revenue increased substantially", doc_id=1, page=1),
+            make_db_chunk("Regulatory risks affected operations", doc_id=2, page=2),
+        ]
+        corpus = [chunk.text.lower().split() for chunk in chunks]
+        index = BM25Index(chunks=chunks, tokenized_corpus=corpus)
+
+        results = index.search("Apple, revenue.")
+
+        assert results
+        assert results[0]["payload"]["document_id"] == 1
+
+    @pytest.mark.asyncio
+    async def test_build_bm25_index_imports_settings_and_applies_scope(self):
+        from app.rag import bm25 as bm25_module
+        from app.rag.bm25 import build_bm25_index, invalidate_bm25_cache
+
+        chunk = make_db_chunk("Apple revenue increased", doc_id=9002, company_id=9001)
+        db_result = MagicMock()
+        db_result.all.return_value = [(chunk, "Apple Annual Report")]
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=db_result)
+        cache_key = (9001, (9002,), None)
+        invalidate_bm25_cache()
+
+        with patch("app.rag.bm25.settings.BM25_MAX_CHUNKS", 25):
+            index = await build_bm25_index(db, company_id=9001, document_ids=[9002])
+
+        statement = str(db.execute.await_args.args[0])
+        assert "document_chunks.company_id" in statement
+        assert "document_chunks.document_id IN" in statement
+        assert len(index.chunks) == 1
+        result = index.search("Apple revenue")
+        assert result[0]["payload"]["document_title"] == "Apple Annual Report"
+        assert cache_key in bm25_module._index_cache
+
+        invalidate_bm25_cache(company_id=9001, document_id=9002)
+        assert cache_key not in bm25_module._index_cache
+
 
 # ─── Reranker Tests ───────────────────────────────────────────────────────────
 
@@ -293,10 +335,10 @@ class TestHybridRetrieval:
         vector = [make_chunk("A", score=0.9, doc_id=1, page=1)]
         result = _rrf_fusion(vector, [])
         assert len(result) == 1
-        # score is restored to the original retrieval score after fusion
-        assert result[0]["score"] == 0.9
+        assert result[0]["score"] == 1.0
+        assert result[0]["retrieval_score"] == 0.9
 
-    def test_rrf_fusion_deduplicates(self):
+    def test_rrf_fusion_combined_signal_remains_positive(self):
         from app.rag.hybrid_retriever import _rrf_fusion
         # Same text from both vector and BM25 — use correct retrieval_method tags
         vector = [make_chunk("Same text about revenue", doc_id=1, page=1, score=0.9, retrieval_method="vector")]
@@ -305,8 +347,8 @@ class TestHybridRetrieval:
         # Should be deduped to 1 result
         assert len(result) == 1
         assert result[0]["retrieval_method"] == "hybrid"
-        # Score should be restored to the max original retrieval score (0.9 > 0.8)
-        assert result[0]["score"] == 0.9
+        assert result[0]["score"] == 1.0
+        assert result[0]["retrieval_score"] == 0.9
 
     def test_rrf_fusion_deduplicates(self):
         from app.rag.hybrid_retriever import _rrf_fusion
@@ -323,11 +365,20 @@ class TestHybridRetrieval:
     def test_rrf_fusion_merges_different_chunks(self):
         from app.rag.hybrid_retriever import _rrf_fusion
         vector = [make_chunk("Vector result A", doc_id=1, page=1, score=0.9)]
-        bm25 = [make_chunk("BM25 result B", doc_id=2, page=2, score=0.8)]
+        bm25 = [
+            make_chunk(
+                "BM25 result B",
+                doc_id=2,
+                page=2,
+                score=0.8,
+                retrieval_method="bm25",
+            )
+        ]
         result = _rrf_fusion(vector, bm25)
         assert len(result) == 2
-        # Both scores restored from their original retrieval scores
-        assert {r["score"] for r in result} == {0.9, 0.8}
+        assert result[0]["score"] == 1.0
+        assert 0 < result[1]["score"] < 1.0
+        assert {r["retrieval_score"] for r in result} == {0.9, 0.8}
 
     def test_rrf_fusion_ranking(self):
         from app.rag.hybrid_retriever import _rrf_fusion
@@ -343,8 +394,75 @@ class TestHybridRetrieval:
         result = _rrf_fusion(vector, bm25)
         # Chunk A should rank first (appears in both lists — RRF rank-based ordering)
         assert result[0]["payload"]["text"] == "Chunk A"
-        # Its score is restored to the best original retrieval score
-        assert result[0]["score"] == 0.9
+        assert result[0]["score"] == 1.0
+        assert result[1]["score"] < result[0]["score"]
+
+    @pytest.mark.asyncio
+    async def test_hybrid_retriever_forwards_access_filters(self):
+        from app.rag.hybrid_retriever import HybridRetriever
+
+        vector_store = MagicMock()
+        vector_store.search.return_value = [
+            make_chunk("Revenue evidence", doc_id=42, company_id=7, page=5, chunk_index=3)
+        ]
+        embedding = MagicMock()
+        embedding.embed_query = AsyncMock(return_value=[0.1, 0.2])
+        bm25_index = MagicMock()
+        bm25_index.search.return_value = [
+            make_chunk("Revenue evidence", doc_id=42, company_id=7, page=5, chunk_index=3,
+                       retrieval_method="bm25")
+        ]
+        db = MagicMock()
+
+        with patch("app.rag.hybrid_retriever.build_bm25_index", new=AsyncMock(return_value=bm25_index)) as build:
+            results = await HybridRetriever(vector_store, embedding).retrieve(
+                query="revenue",
+                db=db,
+                company_id=7,
+                document_ids=[42],
+            )
+
+        assert results[0]["payload"]["document_id"] == 42
+        assert vector_store.search.call_args.kwargs["company_id"] == 7
+        assert vector_store.search.call_args.kwargs["document_ids"] == [42]
+        assert build.await_args.kwargs["company_id"] == 7
+        assert build.await_args.kwargs["document_ids"] == [42]
+
+    @pytest.mark.asyncio
+    async def test_analysis_retrieval_failure_is_not_empty_success(self):
+        from fastapi import HTTPException
+        from app.api import analysis
+
+        retriever = MagicMock()
+        retriever.retrieve = AsyncMock(side_effect=RuntimeError("credential-value-must-not-leak"))
+        with (
+            patch.object(analysis, "get_vector_store", return_value=MagicMock()),
+            patch.object(analysis, "get_embedding_service", return_value=MagicMock()),
+            patch.object(analysis, "HybridRetriever", return_value=retriever),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await analysis._get_context(7, "revenue", MagicMock())
+
+        assert exc_info.value.status_code == 503
+        assert "credential-value-must-not-leak" not in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_analysis_cache_skips_empty_health_but_reuses_valid_health(self):
+        from app.api.analysis import _get_existing_analysis
+
+        record = MagicMock(content={"overall": "INSUFFICIENT DATA", "sources": []})
+        db_result = MagicMock(scalar_one_or_none=MagicMock(return_value=record))
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=db_result)
+
+        assert await _get_existing_analysis(db, 7, "health") is None
+
+        record.content = {"overall": "STRONG", "sources": [{"document_id": 42}]}
+        assert await _get_existing_analysis(db, 7, "health") == {
+            "overall": "STRONG",
+            "sources": [{"document_id": 42}],
+            "company_id": 7,
+        }
 
 
 # ─── Citation Extraction Tests ────────────────────────────────────────────────
@@ -396,6 +514,21 @@ class TestCitationExtraction:
         text = "Revenue [source_99]."
         sources = gen._extract_citations(text, chunks)
         assert sources == []
+
+    def test_citations_align_after_empty_and_duplicate_chunks(self):
+        gen = self._gen()
+        chunks = [
+            make_chunk("", doc_id=1, page=1, chunk_index=0),
+            make_chunk("Revenue evidence", doc_id=1, page=2, chunk_index=1),
+            make_chunk("Revenue evidence", doc_id=1, page=2, chunk_index=1),
+            make_chunk("Risk evidence", doc_id=2, page=8, chunk_index=4),
+        ]
+
+        sources = gen._extract_citations("Risk is material [source_2].", chunks)
+
+        assert len(sources) == 1
+        assert sources[0]["document_id"] == 2
+        assert sources[0]["page_number"] == 8
 
 
 # ─── Deduplication Tests ──────────────────────────────────────────────────────

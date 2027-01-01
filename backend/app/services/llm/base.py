@@ -57,8 +57,14 @@ class BaseLLMProvider(ABC):
         This is a shared utility that can be used by any provider.
         """
         import re
+        from app.rag.context import build_source_list
+
         sources = []
         seen = set()
+        available_sources = {
+            source["source_id"]: source
+            for source in build_source_list(chunks)
+        }
 
         # Collect [source_N] references, including comma-separated groups
         # like [source_2, source_7, source_8] that LLMs commonly emit.
@@ -74,19 +80,19 @@ class BaseLLMProvider(ABC):
 
         for m in matches:
             try:
-                idx = int(m) - 1
-                if 0 <= idx < len(chunks) and idx not in seen:
-                    seen.add(idx)
-                    payload = chunks[idx].get("payload", {})
+                source_id = f"source_{int(m)}"
+                if source_id in available_sources and source_id not in seen:
+                    seen.add(source_id)
+                    source = available_sources[source_id]
                     sources.append({
-                        "source_id": f"source_{idx + 1}",
-                        "document_id": payload.get("document_id", 0),
-                        "document_title": payload.get("document_title", ""),
-                        "page_number": payload.get("page_number"),
-                        "section": payload.get("section"),
-                        "excerpt": payload.get("text", "")[:500],
+                        "source_id": source_id,
+                        "document_id": source.get("document_id", 0),
+                        "document_title": source.get("document_title", ""),
+                        "page_number": source.get("page_number"),
+                        "section": source.get("section"),
+                        "excerpt": source.get("excerpt", ""),
                     })
-            except (ValueError, IndexError):
+            except ValueError:
                 pass
 
         return sources

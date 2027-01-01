@@ -12,6 +12,8 @@ Tests cover:
 Run with: python -m pytest tests/test_financial.py -v
 """
 import pytest
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
 from app.financial.ratios import (
     calculate_revenue_growth, calculate_gross_margin, calculate_operating_margin,
     calculate_net_margin, calculate_debt_to_equity, calculate_current_ratio,
@@ -207,6 +209,89 @@ class TestBuildMetricsByYear:
         ]
         result = build_metrics_by_year(metrics)
         assert 2025 not in result or "revenue" not in result.get(2025, {})
+
+
+class TestFinancialExtractionSources:
+    @pytest.mark.asyncio
+    async def test_extraction_stores_document_page_and_section_from_source_id(self):
+        from app.financial.extraction import extract_financial_metrics
+
+        answer = json.dumps([{
+            "metric": "revenue",
+            "fiscal_year": 2025,
+            "value": 130000000000,
+            "currency": "USD",
+            "source_id": "source_2",
+            "source_page": 10,
+            "source_excerpt": "Revenue was $130 billion.",
+        }])
+        generator = MagicMock()
+        generator.generate = AsyncMock(return_value={"answer": answer, "sources": []})
+        db = MagicMock()
+        db.get = AsyncMock(return_value=None)
+        db.commit = AsyncMock()
+        db.execute = AsyncMock(
+            return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+        )
+        chunks = [
+            {"payload": {
+                "text": "Other financial information.",
+                "document_id": 41,
+                "document_title": "Other Filing",
+                "page_number": 3,
+                "section": "Overview",
+                "chunk_index": 0,
+            }},
+            {"payload": {
+                "text": "Revenue was $130 billion.",
+                "document_id": 42,
+                "document_title": "Apple Annual Report",
+                "page_number": 28,
+                "section": "Consolidated Statements",
+                "chunk_index": 5,
+            }},
+        ]
+
+        with patch("app.rag.generator.get_llm_generator", return_value=generator):
+            metrics = await extract_financial_metrics(chunks, 7, db)
+
+        stored = db.add.call_args.args[0]
+        assert stored.document_id == 42
+        assert stored.source_page == 28
+        assert stored.source_section == "Consolidated Statements"
+        assert metrics[0]["document_id"] == 42
+        assert metrics[0]["source_page"] == 28
+
+
+class TestFinancialHealthLazyExtraction:
+    @pytest.mark.asyncio
+    async def test_health_extracts_metrics_when_none_are_stored(self):
+        from app.api import analysis
+
+        stored = [
+            {"metric_name": "revenue", "metric_value": 100.0, "fiscal_year": 2024,
+             "status": "extracted", "document_id": 42, "source_page": 20,
+             "source_excerpt": "Revenue was 100."},
+            {"metric_name": "revenue", "metric_value": 150.0, "fiscal_year": 2025,
+             "status": "extracted", "document_id": 42, "source_page": 28,
+             "source_excerpt": "Revenue was 150."},
+        ]
+        req = MagicMock(company_id=7)
+        user = MagicMock(id=9)
+        db = MagicMock()
+        with (
+            patch.object(analysis, "_verify_company_access", new=AsyncMock()),
+            patch.object(analysis, "_get_existing_analysis", new=AsyncMock(return_value=None)),
+            patch.object(analysis, "get_stored_metrics", new=AsyncMock(side_effect=[[], stored])),
+            patch.object(analysis, "_get_context", new=AsyncMock(return_value=[{"payload": {"text": "Revenue"}}])),
+            patch.object(analysis, "extract_financial_metrics", new=AsyncMock()) as extract,
+            patch.object(analysis, "_save_analysis", new=AsyncMock()),
+        ):
+            result = await analysis.generate_health(req, db, user)
+
+        extract.assert_awaited_once()
+        assert "Revenue growth of 50.0% year-over-year." in result["growth"]
+        assert result["sources"][0]["document_id"] == 42
 
 
 # ─── Calculate All Ratios Tests ───────────────────────────────────────────────

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database.models import FinancialMetric, Document
 from app.core.logging import get_logger
+from app.rag.context import build_source_list
 
 logger = get_logger("financial_extraction")
 
@@ -37,6 +38,7 @@ Extract ONLY the metrics listed below. For each metric found, return a JSON obje
 - fiscal_year: the fiscal year (integer, e.g. 2025)
 - value: the numeric value (raw number, e.g. 130500000000 for $130.5 billion)
 - currency: currency code (e.g. USD)
+- source_id: source_N citation from the provided context
 - source_page: page number where found (integer)
 - source_excerpt: the exact text excerpt that contains this value (string, max 200 chars)
 
@@ -47,6 +49,7 @@ Rules:
 - If a value is stated as "$X thousand", convert to raw number (X * 1,000).
 - If a value has commas like "130,500", treat as the raw number.
 - If a metric is not found in the context, do NOT include it.
+- Include the source_id of the context block that supports each extracted metric.
 - Do NOT fabricate values. Only extract values explicitly stated in the text.
 - Return a JSON array of objects. Return [] if no metrics found.
 
@@ -136,6 +139,10 @@ async def extract_financial_metrics(
 
     answer = result.get("answer", "")
     extracted = _parse_llm_response(answer)
+    sources_by_id = {
+        source["source_id"]: source
+        for source in build_source_list(chunks)
+    }
 
     logger.info(
         "llm_extraction_complete",
@@ -169,31 +176,50 @@ async def extract_financial_metrics(
                 fiscal_year = None
 
         currency = item.get("currency", "USD")
-        source_page = item.get("source_page")
-        source_excerpt = item.get("source_excerpt", "")[:500]
+        source_page = _as_int(item.get("source_page"))
+        source_excerpt = str(item.get("source_excerpt") or "")[:500]
+        source = sources_by_id.get(str(item.get("source_id", "")).strip().lower())
+        if source is None and source_page is not None:
+            page_matches = [
+                candidate for candidate in sources_by_id.values()
+                if str(candidate.get("page_number")) == str(source_page)
+            ]
+            if len(page_matches) == 1:
+                source = page_matches[0]
+
+        metric_document_id = document_id
+        source_section = None
+        document_title = ""
+        if source:
+            if metric_document_id is None:
+                metric_document_id = source.get("document_id")
+            source_page = _as_int(source.get("page_number")) or source_page
+            source_section = source.get("section")
+            document_title = source.get("document_title", "")
+            if not source_excerpt:
+                source_excerpt = source.get("excerpt", "")[:500]
 
         # Validate
         status = _validate_metric(metric_name, value)
 
         # Build source description
-        doc_title = ""
-        if document_id:
-            doc = await db.get(Document, document_id)
+        if metric_document_id and not document_title:
+            doc = await db.get(Document, metric_document_id)
             if doc:
-                doc_title = doc.title
-
-        source_desc = f"Page {source_page}" if source_page else "Extracted from document"
+                document_title = doc.title
+        source_parts = [part for part in (document_title, f"Page {source_page}" if source_page else "") if part]
+        source_desc = " - ".join(source_parts) or "Extracted from document"
 
         metric = FinancialMetric(
             company_id=company_id,
-            document_id=document_id,
+            document_id=metric_document_id,
             metric_name=metric_name,
             metric_value=value,
             currency=currency,
             fiscal_year=fiscal_year,
             status=status,
             source_page=source_page,
-            source_section=None,
+            source_section=source_section,
             source_excerpt=source_excerpt,
             source=source_desc,
         )
@@ -202,13 +228,14 @@ async def extract_financial_metrics(
         metrics.append({
             "id": None,  # Will be set after commit
             "company_id": company_id,
-            "document_id": document_id,
+            "document_id": metric_document_id,
             "metric_name": metric_name,
             "metric_value": value,
             "currency": currency,
             "fiscal_year": fiscal_year,
             "status": status,
             "source_page": source_page,
+            "source_section": source_section,
             "source_excerpt": source_excerpt,
             "source": source_desc,
         })
@@ -235,6 +262,14 @@ async def extract_financial_metrics(
     )
 
     return metrics
+
+
+def _as_int(value: Any) -> Optional[int]:
+    """Convert optional LLM metadata to an integer without propagating bad values."""
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 async def get_stored_metrics(

@@ -16,6 +16,16 @@ from app.core.logging import get_logger
 logger = get_logger("context")
 
 
+def _chunk_signature(payload: Dict[str, Any]) -> str:
+    """Return a stable source identity without collapsing neighboring chunks."""
+    doc_id = payload.get("document_id", "")
+    page = payload.get("page_number", "")
+    chunk_index = payload.get("chunk_index")
+    if chunk_index is not None:
+        return f"{doc_id}:{chunk_index}:{page}"
+    return f"{doc_id}:{page}:{payload.get('text', '')}"
+
+
 def build_context(
     chunks: List[Dict[str, Any]],
     max_excerpt_chars: int = 2000,
@@ -48,9 +58,7 @@ def build_context(
             continue
 
         # Dedup: skip chunks with very similar text from same page
-        doc_id = payload.get("document_id", "")
-        page = payload.get("page_number", "")
-        sig = f"{doc_id}:{page}:{text[:80]}"
+        sig = _chunk_signature(payload)
         if sig in seen_signatures:
             continue
         seen_signatures.add(sig)
@@ -104,9 +112,7 @@ def build_source_list(chunks: List[Dict[str, Any]], max_sources: int = 10) -> Li
             continue
 
         # Dedup
-        doc_id = payload.get("document_id", "")
-        page = payload.get("page_number", "")
-        sig = f"{doc_id}:{page}:{text[:80]}"
+        sig = _chunk_signature(payload)
         if sig in seen_signatures:
             continue
         seen_signatures.add(sig)
@@ -115,6 +121,8 @@ def build_source_list(chunks: List[Dict[str, Any]], max_sources: int = 10) -> Li
 
         # Truncate excerpt for API response
         excerpt = text[:500] + "..." if len(text) > 500 else text
+        doc_id = payload.get("document_id", "")
+        page = payload.get("page_number", "")
 
         sources.append({
             "source_id": f"source_{source_count}",

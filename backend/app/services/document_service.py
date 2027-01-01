@@ -9,6 +9,7 @@ from app.database.models import Document, Company
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.rag.loader import process_document
+from app.rag.bm25 import invalidate_bm25_cache
 from app.services.storage import get_document_storage
 
 logger = get_logger("document_service")
@@ -150,4 +151,5 @@ async def delete_document(document_id: int, user_id: int, db: AsyncSession):
     # Remove the DB record only after external document and vector cleanup succeeds.
     await db.delete(doc)
     await db.commit()
+    invalidate_bm25_cache(company_id=doc.company_id, document_id=document_id)
     logger.info("document_deleted", document_id=document_id)

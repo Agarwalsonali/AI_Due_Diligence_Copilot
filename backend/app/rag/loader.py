@@ -9,6 +9,7 @@ from app.rag.parser import parse_document
 from app.rag.chunker import chunk_document
 from app.rag.embeddings import get_embedding_service
 from app.rag.vector_store import get_vector_store
+from app.rag.bm25 import invalidate_bm25_cache
 from app.services.storage import get_document_storage
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -45,6 +46,7 @@ async def _process_document(document_id: int, db_session_factory):
             await asyncio.to_thread(vector_store.delete_by_document, document_id)
             await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document_id))
             await db.commit()
+            invalidate_bm25_cache(company_id=doc.company_id, document_id=document_id)
 
             # Fetch company name for citation metadata
             company = await db.get(Company, doc.company_id)
@@ -169,6 +171,7 @@ async def _process_document(document_id: int, db_session_factory):
             processing_stage = "database_finalize"
             doc.processing_status = 'completed'
             await db.commit()
+            invalidate_bm25_cache(company_id=doc.company_id, document_id=document_id)
             logger.info(
                 "processing_complete",
                 document_id=document_id,

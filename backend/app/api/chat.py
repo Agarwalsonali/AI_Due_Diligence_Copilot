@@ -7,6 +7,7 @@ Endpoints:
 - DELETE /api/chat/sessions/{id} — Delete session and messages
 """
 import json
+import traceback
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -128,24 +129,17 @@ async def chat(
             conversation_history=conversation_history,
             company_name=company_name,
         )
-    except Exception as e:
-        logger.error("retrieval_failed", error=str(e), session_id=session_id)
-        # Store error response
-        assistant_msg = ChatMessage(
+    except Exception as error:
+        logger.error(
+            "retrieval_failed",
+            error_type=type(error).__name__,
+            traceback="".join(traceback.format_tb(error.__traceback__)),
             session_id=session_id,
-            role="assistant",
-            content="An error occurred while searching the documents. Please try again.",
-            sources=None,
         )
-        db.add(assistant_msg)
-        await db.commit()
-        return ChatResponse(
-            answer="An error occurred while searching the documents. Please try again.",
-            session_id=session_id,
-            confidence=0.0,
-            sources=[],
-            sufficient_evidence=False,
-        )
+        raise HTTPException(
+            status_code=503,
+            detail="Document retrieval is temporarily unavailable.",
+        ) from error
 
     # --- Handle insufficient evidence ---
     if not retrieval.sufficient:

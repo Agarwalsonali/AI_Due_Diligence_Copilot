@@ -65,12 +65,11 @@ def _rrf_fusion(
     # Sort by fused score (rank-based RRF ordering)
     results = sorted(fused.values(), key=lambda x: x["score"], reverse=True)
 
-    # Restore the original retrieval score (cosine / normalized BM25, both 0-1)
-    # so downstream rerankers and relevance thresholds work on an absolute
-    # relevance signal, not on the tiny RRF rank scores.
+    # Normalize RRF scores for downstream reranking while retaining the
+    # original retrieval score for diagnostics.
+    max_fused_score = results[0]["score"] if results else 0.0
     for r in results:
-        if "retrieval_score" in r:
-            r["score"] = r.pop("retrieval_score")
+        r["score"] = r["score"] / max_fused_score if max_fused_score > 0 else 0.0
 
     # Add retrieval_method tag
     for r in results:
@@ -84,13 +83,15 @@ def _rrf_fusion(
 
 
 def _chunk_key(result: Dict[str, Any]) -> str:
-    """Generate a unique key for deduplication based on content."""
-    payload = result.get("payload", {})
+    """Generate a stable key shared by vector and database chunk results."""
+    payload = result.get("payload") or {}
     text = payload.get("text", "")
     doc_id = payload.get("document_id", "")
     page = payload.get("page_number", "")
-    # Use first 100 chars of text + doc_id + page as dedup key
-    return f"{doc_id}:{page}:{text[:100]}"
+    chunk_index = payload.get("chunk_index")
+    if chunk_index is not None:
+        return f"{doc_id}:{chunk_index}:{page}:{text}"
+    return f"{doc_id}:{page}:{text}"
 
 
 class HybridRetriever:

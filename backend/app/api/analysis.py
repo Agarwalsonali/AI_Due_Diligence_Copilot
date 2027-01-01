@@ -9,6 +9,9 @@ Endpoints:
 - POST /api/analysis/compare — Multi-company comparison
 - POST /api/analysis/{company_id}/regenerate — Regenerate all analysis
 """
+import traceback
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
@@ -47,16 +50,34 @@ router = APIRouter(prefix="/api/analysis", tags=["analysis"])
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
-async def _get_context(company_id: int, query: str, db: AsyncSession, document_id: int = None):
-    """Retrieve and rerank relevant chunks for a query. Returns [] on any error."""
+def _log_exception(event: str, error: Exception, **fields):
+    """Log stack frames and exception type without logging potentially sensitive messages."""
+    logger.error(
+        event,
+        error_type=type(error).__name__,
+        traceback="".join(traceback.format_tb(error.__traceback__)),
+        **fields,
+    )
+
+
+async def _get_context(
+    company_id: int,
+    query: str,
+    db: AsyncSession,
+    document_id: Optional[int] = None,
+):
+    """Retrieve and rerank relevant chunks; surface infrastructure failures to callers."""
     try:
         retriever = HybridRetriever(get_vector_store(), get_embedding_service())
         chunks = await retriever.retrieve(query=query, db=db, company_id=company_id, document_id=document_id)
         reranker = get_reranker()
         return reranker.rerank(query, chunks)
-    except Exception as e:
-        logger.error("retrieval_error", company_id=company_id, error=str(e))
-        return []
+    except Exception as error:
+        _log_exception("retrieval_error", error, company_id=company_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Document retrieval is temporarily unavailable.",
+        ) from error
 
 
 async def _verify_company_access(company_id: int, user: User, db: AsyncSession):
@@ -183,6 +204,16 @@ async def generate_health(
 
     # Get stored metrics
     stored = await get_stored_metrics(req.company_id, db)
+    if not stored:
+        chunks = await _get_context(
+            req.company_id,
+            "Financial statements, revenue, net income, profit margin, assets, liabilities, debt, cash flow, earnings per share, operating income",
+            db,
+        )
+        if chunks:
+            await extract_financial_metrics(chunks, req.company_id, db)
+            stored = await get_stored_metrics(req.company_id, db)
+
     by_year = build_metrics_by_year(stored)
     ratio_results = calculate_all_ratios(by_year)
     trends = analyze_trends(stored)
@@ -243,9 +274,9 @@ async def generate_risks(
         return result
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error("risks_failed", company_id=req.company_id, error=str(e))
-        raise HTTPException(status_code=500, detail=f"Risk analysis failed: {str(e)}")
+    except Exception as error:
+        _log_exception("risks_failed", error, company_id=req.company_id)
+        raise HTTPException(status_code=500, detail="Risk analysis could not be completed.") from error
 
 
 # ─── Growth Opportunities ─────────────────────────────────────────────────────
@@ -278,9 +309,12 @@ async def generate_opportunities(
         return result
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error("opportunities_failed", company_id=req.company_id, error=str(e))
-        raise HTTPException(status_code=500, detail=f"Opportunity analysis failed: {str(e)}")
+    except Exception as error:
+        _log_exception("opportunities_failed", error, company_id=req.company_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Opportunity analysis could not be completed.",
+        ) from error
 
 
 # ─── Executive Summary ────────────────────────────────────────────────────────
@@ -312,9 +346,9 @@ async def generate_summary(
         return result
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error("summary_failed", company_id=req.company_id, error=str(e))
-        raise HTTPException(status_code=500, detail=f"Summary generation failed: {str(e)}")
+    except Exception as error:
+        _log_exception("summary_failed", error, company_id=req.company_id)
+        raise HTTPException(status_code=500, detail="Summary generation failed.") from error
 
 
 # ─── Company Comparison ───────────────────────────────────────────────────────
@@ -338,9 +372,9 @@ async def compare_companies(
         return result
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error("compare_failed", error=str(e), company_ids=req.company_ids)
-        raise HTTPException(status_code=500, detail=f"Comparison failed: {str(e)}")
+    except Exception as error:
+        _log_exception("compare_failed", error, company_ids=req.company_ids)
+        raise HTTPException(status_code=500, detail="Company comparison failed.") from error
 
 
 # ─── Regenerate Analysis ──────────────────────────────────────────────────────
@@ -390,7 +424,21 @@ async def _get_existing_analysis(db: AsyncSession, company_id: int, analysis_typ
     analysis = result.scalar_one_or_none()
 
     if analysis:
-        content = analysis.content
+        content = analysis.content or {}
+        if (
+            analysis_type == "financials" and content.get("status") == "no_data"
+        ) or (
+            analysis_type == "health"
+            and content.get("overall") == "INSUFFICIENT DATA"
+            and not content.get("sources")
+        ) or (
+            analysis_type == "risks" and not content.get("risks")
+        ) or (
+            analysis_type == "opportunities" and not content.get("opportunities")
+        ) or (
+            analysis_type == "summary" and not content.get("sources")
+        ):
+            return None
         if company_id not in content:
             content["company_id"] = company_id
         return content
