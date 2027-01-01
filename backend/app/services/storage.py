@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import shutil
 import tempfile
 from contextlib import asynccontextmanager
@@ -17,6 +18,20 @@ from app.core.logging import get_logger
 logger = get_logger("document_storage")
 
 CHUNK_SIZE = 1024 * 1024
+MAX_ERROR_BODY_LENGTH = 2000
+UPLOAD_CONTENT_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+}
+
+_BEARER_TOKEN_PATTERN = re.compile(r"(?i)\bBearer\s+[^\"'\s,}]+")
+_SUPABASE_KEY_PATTERN = re.compile(
+    r"(?i)\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+"
+)
+_JWT_PATTERN = re.compile(
+    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"
+)
 
 
 class DocumentStorage:
@@ -37,7 +52,36 @@ class DocumentStorage:
 
     def _headers(self) -> dict[str, str]:
         token = settings.SUPABASE_SERVICE_ROLE_KEY
-        return {"apikey": token, "Authorization": f"Bearer {token}"}
+        headers = {"apikey": token}
+        if not token.startswith(("sb_secret_", "sb_publishable_")):
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    @staticmethod
+    def _sanitize_error_body(response: httpx.Response) -> str:
+        body = response.text
+        token = settings.SUPABASE_SERVICE_ROLE_KEY
+        if token:
+            body = body.replace(token, "[REDACTED]")
+        body = _BEARER_TOKEN_PATTERN.sub("Bearer [REDACTED]", body)
+        body = _SUPABASE_KEY_PATTERN.sub("[REDACTED]", body)
+        body = _JWT_PATTERN.sub("[REDACTED]", body)
+        return body[:MAX_ERROR_BODY_LENGTH]
+
+    def _log_http_error(
+        self,
+        operation: str,
+        object_key: str,
+        error: httpx.HTTPError,
+    ) -> None:
+        response = error.response if isinstance(error, httpx.HTTPStatusError) else None
+        logger.error(
+            f"supabase_{operation}_failed",
+            object_key=object_key,
+            error_type=type(error).__name__,
+            status_code=response.status_code if response else None,
+            response_body=self._sanitize_error_body(response) if response else None,
+        )
 
     async def save_upload(self, upload: UploadFile, key: str) -> str:
         """Validate and stage an upload, then persist it to the selected backend."""
@@ -69,8 +113,12 @@ class DocumentStorage:
                 return destination
 
             headers = self._headers()
+            suffix = Path(upload.filename or key).suffix.lower()
             headers.update({
-                "Content-Type": upload.content_type or "application/octet-stream",
+                "Content-Type": UPLOAD_CONTENT_TYPES.get(
+                    suffix,
+                    upload.content_type or "application/octet-stream",
+                ),
                 "Content-Length": str(size),
                 "x-upsert": "true",
             })
@@ -90,8 +138,11 @@ class DocumentStorage:
                     )
                 response.raise_for_status()
             return key
+        except httpx.HTTPStatusError as error:
+            self._log_http_error("upload", key, error)
+            raise HTTPException(status_code=502, detail="Document storage service is unavailable.") from error
         except httpx.HTTPError as error:
-            logger.error("supabase_upload_failed", object_key=key, error_type=type(error).__name__)
+            self._log_http_error("upload", key, error)
             raise HTTPException(status_code=502, detail="Document storage service is unavailable.") from error
         finally:
             if temp_path and os.path.exists(temp_path):
@@ -116,6 +167,8 @@ class DocumentStorage:
                         self._download_url(stored_path),
                         headers=self._headers(),
                     ) as response:
+                        if response.is_error:
+                            await response.aread()
                         response.raise_for_status()
                         async for chunk in response.aiter_bytes(CHUNK_SIZE):
                             downloaded_size += len(chunk)
@@ -124,11 +177,7 @@ class DocumentStorage:
                             target.write(chunk)
             yield temp_path
         except httpx.HTTPError as error:
-            logger.error(
-                "supabase_download_failed",
-                object_key=stored_path,
-                error_type=type(error).__name__,
-            )
+            self._log_http_error("download", stored_path, error)
             raise RuntimeError("Unable to retrieve the stored document.") from error
         finally:
             if temp_path and os.path.exists(temp_path):
@@ -144,13 +193,18 @@ class DocumentStorage:
             f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/"
             f"{quote(settings.SUPABASE_STORAGE_BUCKET, safe='')}"
         )
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30)) as client:
-            response = await client.delete(
-                bucket_url,
-                headers=self._headers(),
-                json={"prefixes": [stored_path]},
-            )
-            response.raise_for_status()
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30)) as client:
+                response = await client.request(
+                    "DELETE",
+                    bucket_url,
+                    headers=self._headers(),
+                    json={"prefixes": [stored_path]},
+                )
+                response.raise_for_status()
+        except httpx.HTTPError as error:
+            self._log_http_error("delete", stored_path, error)
+            raise
 
 
 def get_document_storage() -> DocumentStorage:
