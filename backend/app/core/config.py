@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # Gemini Configuration
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.8-flash,gemini-3.5-flash-lite"
+    GEMINI_MAX_RETRIES_PER_MODEL: int = Field(default=1, ge=0, le=3)
+    GEMINI_RETRY_BASE_SECONDS: float = Field(default=1.0, ge=0, le=30)
+    GEMINI_RETRY_MAX_SECONDS: float = Field(default=8.0, ge=0, le=60)
 
     # OpenAI Configuration (for backward compatibility)
     LLM_API_KEY: str = ""

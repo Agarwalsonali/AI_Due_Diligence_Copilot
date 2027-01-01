@@ -112,7 +112,13 @@ Gemini:
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-2.5-flash
+GEMINI_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.5-flash-lite
+GEMINI_MAX_RETRIES_PER_MODEL=1
+GEMINI_RETRY_BASE_SECONDS=1
+GEMINI_RETRY_MAX_SECONDS=8
 ```
+
+`GEMINI_FALLBACK_MODELS` is a comma-separated ordered list; use model IDs currently enabled for your Gemini API key. A transient 503 is retried at most once per model with exponential backoff and jitter. A daily quota 429 is not retried on that model; the provider tries the next configured model. Retry-After/reset hints are observed for transient errors and returned to API clients when a final failure includes a reset delay. Keep retries low on free-tier deployments to avoid additional quota use.
 
 OpenAI or an OpenAI-compatible provider:
 
@@ -295,7 +301,7 @@ For Compose, set `CYPRESS_BASE_URL=http://localhost:3407` when running Cypress f
 
 ## Production deployment
 
-See [DEPLOYMENT.md](./DEPLOYMENT.md) for the Vercel, Render, Neon, Qdrant Cloud, Supabase Storage, and Gemini configuration, including the complete environment-variable list and 512 MB memory guidance. `render.yaml` is a blueprint only; no service or external resource is created by this repository.
+For Render, set the Gemini API key and verify the configured primary and fallback model IDs are available to that key. The `render.yaml` blueprint includes bounded retry defaults; `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, and the three `GEMINI_*RETRY*` settings can be overridden in the Render dashboard. The implementation uses the existing Gemini SDK and a shared client, so it adds no paid service or dependency and keeps request retries bounded for Render's free instance.
 
 Production uses FastEmbed's CPU/ONNX runtime rather than PyTorch, bounded embedding batches, small PostgreSQL connection pools, private Supabase document storage, explicit HTTPS CORS origins, and upload/authentication rate limits. A Qdrant dimension mismatch fails safely without deleting vectors; use a new collection and reprocess documents to migrate embeddings.
 

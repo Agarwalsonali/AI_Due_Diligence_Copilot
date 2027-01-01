@@ -31,6 +31,7 @@ from app.rag.embeddings import get_embedding_service
 from app.rag.reranker import get_reranker
 from app.rag.generator import get_llm_generator
 from app.rag.context import build_source_list
+from app.services.llm.base import LLMGenerationError
 
 from app.financial.extraction import extract_financial_metrics, get_stored_metrics
 from app.financial.ratios import calculate_all_ratios, build_metrics_by_year
@@ -58,6 +59,13 @@ def _log_exception(event: str, error: Exception, **fields):
         traceback="".join(traceback.format_tb(error.__traceback__)),
         **fields,
     )
+
+
+def _llm_unavailable(error: LLMGenerationError) -> HTTPException:
+    headers = {}
+    if error.retry_after_seconds is not None and error.retry_after_seconds > 0:
+        headers["Retry-After"] = str(max(1, int(error.retry_after_seconds)))
+    return HTTPException(status_code=503, detail=str(error), headers=headers)
 
 
 async def _get_context(
@@ -274,6 +282,8 @@ async def generate_risks(
         return result
     except HTTPException:
         raise
+    except LLMGenerationError as error:
+        raise _llm_unavailable(error) from error
     except Exception as error:
         _log_exception("risks_failed", error, company_id=req.company_id)
         raise HTTPException(status_code=500, detail="Risk analysis could not be completed.") from error
@@ -309,6 +319,8 @@ async def generate_opportunities(
         return result
     except HTTPException:
         raise
+    except LLMGenerationError as error:
+        raise _llm_unavailable(error) from error
     except Exception as error:
         _log_exception("opportunities_failed", error, company_id=req.company_id)
         raise HTTPException(
@@ -346,6 +358,8 @@ async def generate_summary(
         return result
     except HTTPException:
         raise
+    except LLMGenerationError as error:
+        raise _llm_unavailable(error) from error
     except Exception as error:
         _log_exception("summary_failed", error, company_id=req.company_id)
         raise HTTPException(status_code=500, detail="Summary generation failed.") from error
@@ -372,6 +386,8 @@ async def compare_companies(
         return result
     except HTTPException:
         raise
+    except LLMGenerationError as error:
+        raise _llm_unavailable(error) from error
     except Exception as error:
         _log_exception("compare_failed", error, company_ids=req.company_ids)
         raise HTTPException(status_code=500, detail="Company comparison failed.") from error

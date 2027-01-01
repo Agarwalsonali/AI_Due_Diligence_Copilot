@@ -4,6 +4,20 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, AsyncIterator
 
 
+class LLMGenerationError(RuntimeError):
+    """Raised when a configured LLM provider cannot generate a response."""
+
+    def __init__(
+        self,
+        message: str,
+        attempted_models: List[str] | None = None,
+        retry_after_seconds: float | None = None,
+    ):
+        super().__init__(message)
+        self.attempted_models = attempted_models or []
+        self.retry_after_seconds = retry_after_seconds
+
+
 class BaseLLMProvider(ABC):
     """Abstract base class for LLM providers."""
 

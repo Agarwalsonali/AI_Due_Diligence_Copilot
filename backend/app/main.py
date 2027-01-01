@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.core.logging import configure_logging, get_logger, RequestIDMiddleware
 from app.core.rate_limit import limiter
 from app.core.upload_limits import UploadSizeLimitMiddleware
+from app.services.llm.base import LLMGenerationError
 from app.database.database import get_db, init_db
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -40,6 +41,21 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 allowed_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",")]
+
+
+@app.exception_handler(LLMGenerationError)
+async def llm_generation_error_handler(
+    request: Request,
+    exc: LLMGenerationError,
+) -> Response:
+    headers = {}
+    if exc.retry_after_seconds is not None and exc.retry_after_seconds > 0:
+        headers["Retry-After"] = str(max(1, int(exc.retry_after_seconds)))
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc)},
+        headers=headers,
+    )
 
 
 @app.exception_handler(Exception)

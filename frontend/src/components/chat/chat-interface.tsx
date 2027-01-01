@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Send, Loader2 } from 'lucide-react';
+import { Send, Loader2, RefreshCw } from 'lucide-react';
 import { MessageBubble } from './message-bubble';
 import { SuggestedQuestions } from './suggested-questions';
 import { chatAPI } from '@/lib/api';
@@ -20,6 +20,7 @@ export function ChatInterface({ companyId }: ChatInterfaceProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [sessionId, setSessionId] = useState<number | undefined>();
+  const [retryPrompt, setRetryPrompt] = useState<string | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -48,6 +49,7 @@ export function ChatInterface({ companyId }: ChatInterfaceProps) {
     setMessages(prev => [...prev, userMessage]);
     setInput('');
     setLoading(true);
+    setRetryPrompt(null);
 
     const companyIdNum = typeof companyId === 'string' ? parseInt(companyId) : companyId;
 
@@ -78,6 +80,7 @@ export function ChatInterface({ companyId }: ChatInterfaceProps) {
         createdAt: new Date().toISOString(),
       };
       setMessages(prev => [...prev, errorMessage]);
+      setRetryPrompt(message);
     } finally {
       setLoading(false);
     }
@@ -119,6 +122,19 @@ export function ChatInterface({ companyId }: ChatInterfaceProps) {
             {messages.map(msg => (
               <MessageBubble key={msg.id} message={msg} />
             ))}
+            {retryPrompt && (
+              <div className="px-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleSend(retryPrompt)}
+                  disabled={loading}
+                >
+                  <RefreshCw className="w-4 h-4 mr-1" />
+                  Retry last question
+                </Button>
+              </div>
+            )}
             {loading && (
               <div className="flex items-center gap-2 text-muted-foreground px-4 py-2">
                 <Loader2 className="h-4 w-4 animate-spin" />

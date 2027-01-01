@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   ArrowLeft, Trash2, FileText, Activity, AlertTriangle,
   Lightbulb, MessageSquare, TrendingUp, RefreshCw
@@ -28,6 +29,26 @@ import {
 } from 'recharts';
 import { Skeleton } from '@/components/ui/skeleton';
 
+function AnalysisFailureNotice({
+  message,
+  onRetry,
+  retrying,
+}: {
+  message: string;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <Alert variant="destructive" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <AlertDescription>{message}</AlertDescription>
+      <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying} className="shrink-0">
+        {retrying ? <RefreshCw className="w-4 h-4 animate-spin mr-1" /> : null}
+        Retry
+      </Button>
+    </Alert>
+  );
+}
+
 export default function CompanyDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -42,6 +63,7 @@ export default function CompanyDetailPage() {
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState<Record<string, boolean>>({});
+  const [analysisErrors, setAnalysisErrors] = useState<Record<string, string>>({});
 
   const fetchData = useCallback(async () => {
     try {
@@ -80,6 +102,11 @@ export default function CompanyDetailPage() {
 
   const runAnalysis = async (type: string) => {
     setAnalyzing(prev => ({ ...prev, [type]: true }));
+    setAnalysisErrors(prev => {
+      const next = { ...prev };
+      delete next[type];
+      return next;
+    });
     try {
       switch (type) {
         case 'financials': {
@@ -113,8 +140,10 @@ export default function CompanyDetailPage() {
         href: `/companies/${id}`,
       });
     } catch (e: any) {
+      const message = e?.response?.data?.detail || 'AI analysis could not be completed. Please try again.';
+      setAnalysisErrors(prev => ({ ...prev, [type]: message }));
       notify.error(`Failed to run ${type} analysis`, {
-        description: e?.response?.data?.detail || undefined,
+        description: message,
       });
     } finally {
       setAnalyzing(prev => ({ ...prev, [type]: false }));
@@ -219,6 +248,13 @@ export default function CompanyDetailPage() {
                 </Button>
               </CardHeader>
               <CardContent>
+                {analysisErrors.summary && (
+                  <AnalysisFailureNotice
+                    message={analysisErrors.summary}
+                    onRetry={() => runAnalysis('summary')}
+                    retrying={Boolean(analyzing.summary)}
+                  />
+                )}
                 {summary ? (
                   <div className="space-y-4">
                     {summary.executiveSummary && (
@@ -253,6 +289,13 @@ export default function CompanyDetailPage() {
                 <CardDescription>Overall assessment</CardDescription>
               </CardHeader>
               <CardContent>
+                {analysisErrors.health && (
+                  <AnalysisFailureNotice
+                    message={analysisErrors.health}
+                    onRetry={() => runAnalysis('health')}
+                    retrying={Boolean(analyzing.health)}
+                  />
+                )}
                 {health ? (
                   <div className="space-y-4">
                     <div className="text-center">
@@ -378,6 +421,13 @@ export default function CompanyDetailPage() {
               {metrics.length > 0 ? 'Re-analyze' : 'Run Analysis'}
             </Button>
           </div>
+          {analysisErrors.financials && (
+            <AnalysisFailureNotice
+              message={analysisErrors.financials}
+              onRetry={() => runAnalysis('financials')}
+              retrying={Boolean(analyzing.financials)}
+            />
+          )}
 
           <MetricsCards metrics={metrics} ratios={ratios} />
 
@@ -459,6 +509,13 @@ export default function CompanyDetailPage() {
               {risks.length > 0 ? 'Re-analyze' : 'Analyze Risks'}
             </Button>
           </div>
+          {analysisErrors.risks && (
+            <AnalysisFailureNotice
+              message={analysisErrors.risks}
+              onRetry={() => runAnalysis('risks')}
+              retrying={Boolean(analyzing.risks)}
+            />
+          )}
 
           {risks.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -485,6 +542,13 @@ export default function CompanyDetailPage() {
               {opportunities.length > 0 ? 'Re-analyze' : 'Analyze Opportunities'}
             </Button>
           </div>
+          {analysisErrors.opportunities && (
+            <AnalysisFailureNotice
+              message={analysisErrors.opportunities}
+              onRetry={() => runAnalysis('opportunities')}
+              retrying={Boolean(analyzing.opportunities)}
+            />
+          )}
 
           {opportunities.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
