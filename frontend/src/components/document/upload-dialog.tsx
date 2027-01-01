@@ -71,20 +71,20 @@ export function UploadDialog({ companyId, onSuccess }: UploadDialogProps) {
     setError('');
 
     const formData = new FormData();
-    formData.append('file', file);
+    formData.append('file', file, file.name);
     formData.append('company_id', String(effectiveCompanyId));
     formData.append('document_type', docType);
     formData.append('title', title || file.name);
     if (filingDate) formData.append('filing_date', filingDate);
 
+    let progressInterval: ReturnType<typeof setInterval> | undefined;
     try {
-      const interval = setInterval(() => {
+      progressInterval = setInterval(() => {
         setProgress(p => Math.min(p + 15, 90));
       }, 300);
 
       await documentAPI.upload(formData);
 
-      clearInterval(interval);
       setProgress(100);
       notify.success('Document uploaded and processing started', {
         description: `${title || file.name} is queued for processing.`,
@@ -101,6 +101,7 @@ export function UploadDialog({ companyId, onSuccess }: UploadDialogProps) {
       setError(msg);
       notify.error('Document upload failed', { description: msg });
     } finally {
+      if (progressInterval) clearInterval(progressInterval);
       setUploading(false);
     }
   };

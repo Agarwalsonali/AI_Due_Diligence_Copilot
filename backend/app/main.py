@@ -61,12 +61,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
         headers=headers,
     )
 
-# Inner middleware first, CORS last (so it wraps everything)
-app.add_middleware(RequestIDMiddleware)
+# Starlette wraps middleware in reverse registration order.
 app.add_middleware(
     UploadSizeLimitMiddleware,
     max_request_bytes=settings.MAX_FILE_SIZE_MB * 1024 * 1024 + 128 * 1024,
 )
+app.add_middleware(RequestIDMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

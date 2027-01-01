@@ -1,7 +1,7 @@
 import asyncio
 import os
 import uuid
-import traceback
+from time import perf_counter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select
 from app.database.models import Document, DocumentChunk, Company
@@ -26,21 +26,23 @@ async def _process_document(document_id: int, db_session_factory):
     """Orchestrate full document ingestion: parse → chunk → embed → store."""
     async with db_session_factory() as db:
         doc = None
+        processing_stage = "load_document"
         try:
             doc = await db.get(Document, document_id)
             if not doc:
                 logger.error("document_not_found", document_id=document_id)
                 return
 
-            logger.info("processing_started", document_id=document_id, file_name=doc.file_name)
+            logger.info("processing_started", document_id=document_id)
             doc.processing_status = 'processing'
             doc.error_message = None
             await db.commit()
 
             # Reprocessing must be idempotent: clear any vectors and chunks
             # left over from a previous attempt before ingesting again.
+            processing_stage = "clear_previous_index"
             vector_store = get_vector_store()
-            vector_store.delete_by_document(document_id)
+            await asyncio.to_thread(vector_store.delete_by_document, document_id)
             await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document_id))
             await db.commit()
 
@@ -49,7 +51,14 @@ async def _process_document(document_id: int, db_session_factory):
             company_name = company.name if company else "Unknown Company"
 
             # Step 1: Parse document
-            logger.info("parsing_document", document_id=document_id)
+            processing_stage = "document_extraction"
+            extraction_event = (
+                "pdf_extraction"
+                if doc.file_name.lower().endswith(".pdf")
+                else "document_extraction"
+            )
+            extraction_started_at = perf_counter()
+            logger.info(f"{extraction_event}_started", document_id=document_id)
             storage = get_document_storage()
             async with storage.local_file(doc.file_path) as local_path:
                 if not os.path.exists(local_path):
@@ -58,19 +67,27 @@ async def _process_document(document_id: int, db_session_factory):
                     )
                 parsed_doc = await asyncio.to_thread(parse_document, local_path)
             doc.page_count = parsed_doc.total_pages
-            logger.info("parsing_complete", document_id=document_id, pages=parsed_doc.total_pages, pages_with_text=len(parsed_doc.pages))
+            logger.info(
+                f"{extraction_event}_completed",
+                document_id=document_id,
+                page_count=parsed_doc.total_pages,
+                pages_with_text=len(parsed_doc.pages),
+                elapsed_ms=round((perf_counter() - extraction_started_at) * 1000, 1),
+            )
 
             if not parsed_doc.pages:
                 raise ValueError("Document contains no extractable text. The PDF may be image-based or empty.")
 
             # Step 2: Chunk the text
-            chunks = chunk_document(
+            processing_stage = "chunking"
+            chunks = await asyncio.to_thread(
+                chunk_document,
                 parsed_doc=parsed_doc,
                 company_id=doc.company_id,
                 company_name=company_name,
                 document_id=doc.id,
                 document_title=doc.title,
-                document_type=doc.document_type
+                document_type=doc.document_type,
             )
             logger.info("chunking_complete", document_id=document_id, chunk_count=len(chunks))
 
@@ -78,14 +95,28 @@ async def _process_document(document_id: int, db_session_factory):
                 raise ValueError("No chunks generated from document text.")
 
             # Step 3: Generate embeddings
+            processing_stage = "embedding"
             embedding_service = get_embedding_service()
-            logger.info("generating_embeddings", document_id=document_id, text_count=len(chunks))
+            embedding_total_ms = 0.0
+            qdrant_elapsed_ms = 0.0
+            logger.info(
+                "embedding_started",
+                document_id=document_id,
+                text_count=len(chunks),
+                batch_size=settings.EMBEDDING_BATCH_SIZE,
+            )
             batch_size = settings.EMBEDDING_BATCH_SIZE
             for start in range(0, len(chunks), batch_size):
+                processing_stage = "embedding"
                 chunk_batch = chunks[start:start + batch_size]
+                batch_embedding_started_at = perf_counter()
                 vectors = await embedding_service.embed_texts(
                     [chunk.text for chunk in chunk_batch]
                 )
+                embedding_elapsed_ms = (
+                    perf_counter() - batch_embedding_started_at
+                ) * 1000
+                embedding_total_ms += embedding_elapsed_ms
                 if len(vectors) != len(chunk_batch):
                     raise ValueError("Embedding provider returned an unexpected number of vectors.")
                 qdrant_chunks = []
@@ -109,9 +140,33 @@ async def _process_document(document_id: int, db_session_factory):
                         vector_id=vector_id,
                     ))
 
-                vector_store.upsert_chunks(qdrant_chunks)
+                processing_stage = "qdrant_indexing"
+                qdrant_started_at = perf_counter()
+                await asyncio.to_thread(vector_store.upsert_chunks, qdrant_chunks)
+                qdrant_elapsed_ms += (perf_counter() - qdrant_started_at) * 1000
+                logger.info(
+                    "embedding_batch_completed",
+                    document_id=document_id,
+                    batch_index=start // batch_size,
+                    batch_count=len(chunk_batch),
+                    elapsed_ms=round(embedding_elapsed_ms, 1),
+                )
                 db.add_all(db_chunks)
 
+            logger.info(
+                "embedding_completed",
+                document_id=document_id,
+                text_count=len(chunks),
+                elapsed_ms=round(embedding_total_ms, 1),
+            )
+            logger.info(
+                "qdrant_indexing_completed",
+                document_id=document_id,
+                point_count=len(chunks),
+                elapsed_ms=round(qdrant_elapsed_ms, 1),
+            )
+
+            processing_stage = "database_finalize"
             doc.processing_status = 'completed'
             await db.commit()
             logger.info(
@@ -126,8 +181,8 @@ async def _process_document(document_id: int, db_session_factory):
             logger.error(
                 "processing_failed",
                 document_id=document_id,
-                error=str(e),
-                traceback=traceback.format_exc(),
+                stage=processing_stage,
+                error_type=type(e).__name__,
             )
             if doc:
                 try:
@@ -135,4 +190,8 @@ async def _process_document(document_id: int, db_session_factory):
                     doc.error_message = str(e)[:2000]
                     await db.commit()
                 except Exception as commit_err:
-                    logger.error("failed_to_update_error_status", document_id=document_id, error=str(commit_err))
+                    logger.error(
+                        "failed_to_update_error_status",
+                        document_id=document_id,
+                        error_type=type(commit_err).__name__,
+                    )

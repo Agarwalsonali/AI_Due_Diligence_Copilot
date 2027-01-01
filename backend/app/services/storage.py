@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import quote
 
 import httpx
@@ -73,6 +74,7 @@ class DocumentStorage:
         operation: str,
         object_key: str,
         error: httpx.HTTPError,
+        elapsed_ms: float | None = None,
     ) -> None:
         response = error.response if isinstance(error, httpx.HTTPStatusError) else None
         logger.error(
@@ -81,10 +83,13 @@ class DocumentStorage:
             error_type=type(error).__name__,
             status_code=response.status_code if response else None,
             response_body=self._sanitize_error_body(response) if response else None,
+            elapsed_ms=elapsed_ms,
         )
 
     async def save_upload(self, upload: UploadFile, key: str) -> str:
         """Validate and stage an upload, then persist it to the selected backend."""
+        staging_started_at = perf_counter()
+        supabase_started_at = None
         temp_path = ""
         size = 0
         try:
@@ -100,7 +105,13 @@ class DocumentStorage:
                             status_code=413,
                             detail=f"File too large. Maximum size is {settings.MAX_FILE_SIZE_MB}MB.",
                         )
-                    staged.write(chunk)
+                    await asyncio.to_thread(staged.write, chunk)
+
+            logger.info(
+                "file_read_completed",
+                file_size_bytes=size,
+                elapsed_ms=round((perf_counter() - staging_started_at) * 1000, 1),
+            )
 
             if size == 0:
                 raise HTTPException(status_code=400, detail="Uploaded file is empty.")
@@ -131,18 +142,43 @@ class DocumentStorage:
                                 break
                             yield chunk
 
+                    supabase_started_at = perf_counter()
+                    logger.info(
+                        "supabase_upload_started",
+                        file_size_bytes=size,
+                        staging_elapsed_ms=round(
+                            (supabase_started_at - staging_started_at) * 1000,
+                            1,
+                        ),
+                    )
                     response = await client.post(
                         self._object_url(key),
                         headers=headers,
                         content=body(),
                     )
                 response.raise_for_status()
+                logger.info(
+                    "supabase_upload_completed",
+                    file_size_bytes=size,
+                    status_code=response.status_code,
+                    elapsed_ms=round((perf_counter() - supabase_started_at) * 1000, 1),
+                )
             return key
         except httpx.HTTPStatusError as error:
-            self._log_http_error("upload", key, error)
+            elapsed_ms = (
+                round((perf_counter() - supabase_started_at) * 1000, 1)
+                if supabase_started_at is not None
+                else None
+            )
+            self._log_http_error("upload", key, error, elapsed_ms)
             raise HTTPException(status_code=502, detail="Document storage service is unavailable.") from error
         except httpx.HTTPError as error:
-            self._log_http_error("upload", key, error)
+            elapsed_ms = (
+                round((perf_counter() - supabase_started_at) * 1000, 1)
+                if supabase_started_at is not None
+                else None
+            )
+            self._log_http_error("upload", key, error, elapsed_ms)
             raise HTTPException(status_code=502, detail="Document storage service is unavailable.") from error
         finally:
             if temp_path and os.path.exists(temp_path):
@@ -174,7 +210,7 @@ class DocumentStorage:
                             downloaded_size += len(chunk)
                             if downloaded_size > self.max_file_size:
                                 raise ValueError("Stored document exceeds the configured upload limit.")
-                            target.write(chunk)
+                            await asyncio.to_thread(target.write, chunk)
             yield temp_path
         except httpx.HTTPError as error:
             self._log_http_error("download", stored_path, error)

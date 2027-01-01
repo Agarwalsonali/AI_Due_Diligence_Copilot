@@ -49,6 +49,35 @@ describe("Upload document dialog", () => {
     cy.get('[role="dialog"]').should("not.exist");
     cy.get('[data-cy="document-row"]').should("have.length", 5);
   });
+
+  it("lets the browser set the multipart boundary and sends the auth token", () => {
+    cy.intercept("POST", "**/api/documents/upload", (req) => {
+      expect(req.headers["content-type"]).to.match(
+        /^multipart\/form-data;\s*boundary=/i
+      );
+      expect(req.headers.authorization).to.equal("Bearer cypress-access-token");
+      req.reply({
+        statusCode: 200,
+        body: {
+          id: 1001,
+          file_name: "annual-report.pdf",
+          status: "uploaded",
+          message: "Document uploaded and processing started.",
+        },
+      });
+    }).as("uploadWithBoundary");
+
+    cy.get('[role="dialog"] button[role="combobox"]').first().click();
+    cy.get('[role="option"]').contains("Acme Corp").click();
+    cy.get('[role="dialog"] input[type="file"]').selectFile(
+      { contents: pdf(), fileName: "annual-report.pdf" },
+      { force: true }
+    );
+    cy.get('[role="dialog"]').contains("button", "Upload").click();
+
+    cy.wait("@uploadWithBoundary");
+    cy.contains("Document uploaded and processing started");
+  });
 });
 
 describe("Upload document dialog — API failure", () => {

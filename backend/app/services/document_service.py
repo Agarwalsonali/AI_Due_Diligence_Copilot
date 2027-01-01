@@ -1,5 +1,6 @@
 import uuid
 import asyncio
+from time import perf_counter
 from datetime import date as date_type
 from fastapi import UploadFile, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,7 @@ async def upload_document(
     db: AsyncSession,
     db_session_factory,
 ) -> Document:
+    validation_started_at = perf_counter()
     company = await db.get(Company, company_id)
     if not company or company.created_by != user_id:
         raise HTTPException(status_code=403, detail="Access denied to this company.")
@@ -50,9 +52,15 @@ async def upload_document(
         # Some clients send generic MIME types; log but don't reject if extension is valid
         logger.warning("unexpected_mime_type", got=file.content_type, filename=file.filename)
 
+    logger.info(
+        "upload_validation_completed",
+        file_size_bytes=file.size,
+        file_type=ext,
+        elapsed_ms=round((perf_counter() - validation_started_at) * 1000, 1),
+    )
+
     storage_key = f"{company_id}/{uuid.uuid4()}.{ext}"
     file_path = await get_document_storage().save_upload(file, storage_key)
-    logger.info("file_stored", storage_backend=settings.STORAGE_BACKEND)
 
     # --- Parse filing_date ---
     parsed_filing_date = None
@@ -63,6 +71,7 @@ async def upload_document(
             pass  # Leave as None if invalid
 
     # --- Create DB record ---
+    database_started_at = perf_counter()
     try:
         doc = Document(
             company_id=company_id,
@@ -82,15 +91,28 @@ async def upload_document(
         await get_document_storage().delete(file_path)
         raise
 
-    logger.info("document_created", document_id=doc.id, company_id=company_id, file_name=file.filename)
+    logger.info(
+        "database_record_created",
+        document_id=doc.id,
+        storage_backend=settings.STORAGE_BACKEND,
+        file_size_bytes=file.size,
+        elapsed_ms=round((perf_counter() - database_started_at) * 1000, 1),
+    )
 
     # --- Start background processing ---
     try:
         asyncio.create_task(process_document(doc.id, db_session_factory))
-    except Exception as e:
-        logger.error("failed_to_start_background_processing", document_id=doc.id, error=str(e))
+        logger.info("document_processing_scheduled", document_id=doc.id)
+    except Exception as error:
+        logger.error(
+            "failed_to_start_background_processing",
+            document_id=doc.id,
+            error_type=type(error).__name__,
+        )
         doc.processing_status = "failed"
-        doc.error_message = f"Failed to start background processing: {e}"
+        doc.error_message = (
+            f"Failed to start background processing: {type(error).__name__}"
+        )
         await db.commit()
 
     return doc

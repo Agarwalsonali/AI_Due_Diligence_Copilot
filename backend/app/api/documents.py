@@ -1,3 +1,5 @@
+from time import perf_counter
+
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
@@ -6,10 +8,12 @@ from app.database.models import User
 from app.core.security import get_current_user
 from app.core.config import settings
 from app.core.rate_limit import limiter
+from app.core.logging import get_logger
 from app.database.schemas import DocumentResponse, DocumentUploadResponse
 from app.services.document_service import upload_document, get_documents, get_document, delete_document
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
+logger = get_logger("documents_api")
 
 
 @router.post("/upload", response_model=DocumentUploadResponse)
@@ -26,6 +30,14 @@ async def upload_document_endpoint(
     user: User = Depends(get_current_user),
 ):
     """Upload a document for processing. Supported types: PDF, DOCX, TXT."""
+    started_at = request.scope.get("state", {}).get("upload_started_at", perf_counter())
+    logger.info(
+        "multipart_parsing_completed",
+        file_size_bytes=file.size,
+        content_type=file.content_type,
+        elapsed_ms=round((perf_counter() - started_at) * 1000, 1),
+    )
+
     # Use filename as title if not provided
     if not title and file.filename:
         title = file.filename.rsplit(".", 1)[0]

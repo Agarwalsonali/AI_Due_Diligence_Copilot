@@ -25,8 +25,7 @@ function camelizeKeys(obj: any): any {
 
 const api = axios.create({
   baseURL: API_URL ? `${API_URL.replace(/\/$/, "")}/api` : "/api",
-  headers: { "Content-Type": "application/json" },
-  timeout: 120000, // 2 min for analysis endpoints
+  timeout: 120000, // 2-minute timeout for API requests
 });
 
 // Transform response data from snake_case to camelCase
@@ -117,9 +116,7 @@ export const companyAPI = {
 // ─── Document API ────────────────────────────────────────────────────────────
 export const documentAPI = {
   upload: (formData: FormData) =>
-    api.post("/documents/upload", formData, {
-      headers: { "Content-Type": "multipart/form-data" },
-    }).then(r => r.data),
+    api.post("/documents/upload", formData).then(r => r.data),
   list: (companyId?: number | string) =>
     api.get("/documents", { params: companyId ? { company_id: companyId } : {} }).then(r => r.data),
   get: (id: number | string) => api.get(`/documents/${id}`).then(r => r.data),
