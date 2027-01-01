@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database.database import get_db
@@ -18,7 +18,12 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 @router.post("/register", response_model=TokenResponse)
 @limiter.limit(settings.AUTH_RATE_LIMIT)
-async def register(request: Request, user: UserCreate, db: AsyncSession = Depends(get_db)):
+async def register(
+    request: Request,
+    response: Response,
+    user: UserCreate,
+    db: AsyncSession = Depends(get_db),
+):
     # Check if user already exists
     result = await db.execute(select(User).where(User.email == user.email))
     if result.scalars().first():
@@ -42,7 +47,12 @@ async def register(request: Request, user: UserCreate, db: AsyncSession = Depend
 
 @router.post("/login", response_model=TokenResponse)
 @limiter.limit(settings.AUTH_RATE_LIMIT)
-async def login(request: Request, user: UserLogin, db: AsyncSession = Depends(get_db)):
+async def login(
+    request: Request,
+    response: Response,
+    user: UserLogin,
+    db: AsyncSession = Depends(get_db),
+):
     result = await db.execute(select(User).where(User.email == user.email))
     db_user = result.scalars().first()
 
